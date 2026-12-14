@@ -138,6 +138,9 @@ func (s *PGStore) DeleteRate(ctx context.Context, tenantID, id string) error {
 	if referenced {
 		return store.ErrInUse
 	}
+	if deleted == 0 {
+		return sql.ErrNoRows
+	}
 	return nil
 }
 
@@ -442,6 +445,9 @@ func (s *PGStore) DeleteBudget(ctx context.Context, tenantID, id string, callbac
 	}
 	if referenced {
 		return store.ErrInUse
+	}
+	if deleted == 0 {
+		return sql.ErrNoRows
 	}
 
 	if err := callback(); err != nil {

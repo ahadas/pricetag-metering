@@ -354,6 +354,20 @@ func TestBudgetUtilizationReportsOverage(t *testing.T) {
 	}
 }
 
+func TestBudgetDelete_MissingRowIs404(t *testing.T) {
+	bs := &budgetStore{deleteErr: sql.ErrNoRows}
+	router := budgetRouter(bs, &budgetKV{keys: map[string]string{}})
+
+	req := httptest.NewRequest(http.MethodDelete, "/budgets/missing", nil)
+	req.Header.Set("X-Tenant", "acme-corp")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNotFound)
+	}
+}
+
 func TestBudgetDeleteRefusesWhileReferenced(t *testing.T) {
 	bs := &budgetStore{deleteErr: store.ErrInUse}
 	router := budgetRouter(bs, &budgetKV{keys: map[string]string{}})

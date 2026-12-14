@@ -251,19 +251,28 @@ func TestResourceRatesEndpoints(t *testing.T) {
 	}
 }
 
-func TestRateDeleteRefusesWhileReferenced(t *testing.T) {
+func deleteRate(t *testing.T, rs *rateStore, id string) int {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	h := NewRatesHandler(&rateStore{deleteErr: store.ErrInUse})
+	h := NewRatesHandler(rs)
 	router.DELETE("/rates/:id", RequireTenant(), h.Delete)
-
-	req := httptest.NewRequest(http.MethodDelete, "/rates/r1", nil)
+	req := httptest.NewRequest(http.MethodDelete, "/rates/"+id, nil)
 	req.Header.Set("X-Tenant", "acme-corp")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
+	return rec.Code
+}
 
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusConflict)
+func TestRateDeleteRefusesWhileReferenced(t *testing.T) {
+	if code := deleteRate(t, &rateStore{deleteErr: store.ErrInUse}, "r1"); code != http.StatusConflict {
+		t.Fatalf("status = %d, want %d", code, http.StatusConflict)
+	}
+}
+
+func TestRateDelete_MissingRowIs404(t *testing.T) {
+	if code := deleteRate(t, &rateStore{deleteErr: sql.ErrNoRows}, "missing"); code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d", code, http.StatusNotFound)
 	}
 }
 

@@ -112,7 +112,7 @@ func (h *BudgetsHandler) Delete(c *gin.Context) {
 				"budget is referenced by a budget policy; update or delete the policy first"))
 			return
 		}
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotDeleteBudget, "failed to delete budget"))
+		respondStoreError(c, err, api.ErrCannotDeleteBudget, "budget not found", "failed to delete budget")
 		return
 	}
 	c.Status(http.StatusNoContent)

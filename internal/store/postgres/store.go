@@ -1008,6 +1008,18 @@ type percentileCol struct {
 	q    float64
 }
 
+// granularityBucket maps each allowed granularity to its constant SQL
+// date_trunc expression. The user-provided value selects a map entry
+// rather than being interpolated, so it never reaches the SQL string.
+var granularityBucket = map[string]string{
+	api.GranularityTotal:  "",
+	api.GranularityMinute: `date_trunc('minute', "timestamp")`,
+	api.GranularityHour:   `date_trunc('hour', "timestamp")`,
+	api.GranularityDay:    `date_trunc('day', "timestamp")`,
+	api.GranularityWeek:   `date_trunc('week', "timestamp")`,
+	api.GranularityMonth:  `date_trunc('month', "timestamp")`,
+}
+
 // usageQueryPlan is the derived form of a usage query: the resolved time
 // window, the bucketing, the join shape, and the requested percentiles.
 // The SQL builder and the row scanner both consume the plan, so the select
@@ -1040,12 +1052,9 @@ func buildUsageQueryPlan(query *api.UsageQuery) (*usageQueryPlan, store.StoreErr
 	if granularity == "" {
 		granularity = api.GranularityTotal
 	}
-	if !api.AllowedGranularities[granularity] {
+	bucketExpr, ok := granularityBucket[granularity]
+	if !ok {
 		return nil, store.NewErrInternal(fmt.Sprintf("unsupported granularity %q", granularity))
-	}
-	var bucketExpr string
-	if granularity != api.GranularityTotal {
-		bucketExpr = fmt.Sprintf(`date_trunc('%s', "timestamp")`, granularity)
 	}
 
 	// The budget dimension changes the join shape. Without it, the inner
@@ -1233,7 +1242,14 @@ func (p *usageQueryPlan) orderClause() string {
 		if p.direction == "asc" {
 			direction = "ASC"
 		}
-		metric := p.orderBy + " " + direction
+		// orderMetricSQL maps handler-validated metric names to constant SQL
+		// identifiers so the user value never reaches the query string.
+		orderMetricSQL := map[string]string{"bu_cost": "bu_cost", "requests": "requests"}
+		col := orderMetricSQL[p.orderBy]
+		if col == "" {
+			col = "bu_cost"
+		}
+		metric := col + " " + direction
 		if p.bucketExpr != "" {
 			// outerGroup[0] is the bucket; keep it first.
 			dims := strings.Join(outerGroup[1:], ", ")

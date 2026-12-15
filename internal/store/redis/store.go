@@ -22,12 +22,12 @@ func wrapRedisError(err error, message string) store.StoreError {
 	if err == redis.Nil {
 		return store.NewErrNotFound(message)
 	}
-	return store.NewErrInternal(message)
+	return store.NewErrInternal(message, err)
 }
 
 func (r *RedisStore) SetKey(ctx context.Context, tenantID, key string, value string) store.StoreError {
 	if err := r.client.Set(ctx, key, value, 0).Err(); err != nil {
-		return store.NewErrInternal("set key")
+		return store.NewErrInternal("set key", err)
 	}
 	return nil
 }
@@ -42,7 +42,7 @@ func (r *RedisStore) GetKey(ctx context.Context, tenantID, key string) (string, 
 
 func (r *RedisStore) DeleteKey(ctx context.Context, tenantID, key string) store.StoreError {
 	if err := r.client.Del(ctx, key).Err(); err != nil {
-		return store.NewErrInternal("delete key")
+		return store.NewErrInternal("delete key", err)
 	}
 	return nil
 }
@@ -50,7 +50,7 @@ func (r *RedisStore) DeleteKey(ctx context.Context, tenantID, key string) store.
 func (r *RedisStore) DecrKey(ctx context.Context, tenantID, key string, value int64) (int64, store.StoreError) {
 	val, err := r.client.DecrBy(ctx, key, value).Result()
 	if err != nil {
-		return 0, store.NewErrInternal("decrement key")
+		return 0, store.NewErrInternal("decrement key", err)
 	}
 	return val, nil
 }

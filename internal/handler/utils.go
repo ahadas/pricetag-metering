@@ -93,6 +93,10 @@ func respondStoreError(c *gin.Context, err error, code, notFoundMessage, failure
 		c.JSON(http.StatusNotFound, api.NewError(code, notFoundMessage))
 		return
 	}
-	log.Printf("%s: %v", failureMessage, err)
+	if serr, ok := err.(store.StoreError); ok && serr.Cause() != nil {
+		log.Printf("%s: %v (cause: %v)", failureMessage, err, serr.Cause())
+	} else {
+		log.Printf("%s: %v", failureMessage, err)
+	}
 	c.JSON(http.StatusInternalServerError, api.NewError(code, failureMessage))
 }

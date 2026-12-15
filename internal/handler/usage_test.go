@@ -20,13 +20,13 @@ type usageStore struct {
 	lastTenant string
 }
 
-func (s *usageStore) QueryUsage(ctx context.Context, tenantID string, query *api.UsageQuery) (*api.UsageResult, error) {
+func (s *usageStore) QueryUsage(ctx context.Context, tenantID string, query *api.UsageQuery) (*api.UsageResult, store.StoreError) {
 	s.lastQ = query
 	s.lastTenant = tenantID
 	return s.result, nil
 }
 
-func (s *usageStore) DeleteAllUsage(ctx context.Context, tenantID string) (int64, error) {
+func (s *usageStore) DeleteAllUsage(ctx context.Context, tenantID string) (int64, store.StoreError) {
 	return s.deleted, nil
 }
 

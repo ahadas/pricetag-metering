@@ -132,9 +132,9 @@ func (h *BudgetsHandler) Utilization(c *gin.Context) {
 		return
 	}
 
-	u, err := balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, time.Now().UTC())
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, err.Error()))
+	u, utilErr := balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, time.Now().UTC())
+	if utilErr != nil {
+		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
 		return
 	}
 

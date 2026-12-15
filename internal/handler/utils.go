@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"database/sql"
 	"errors"
 	"log"
 	"net/http"
@@ -9,6 +8,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
+	"github.com/opendatahub-io/ai-metering-service/internal/store"
 )
 
 const tenantHeader = "X-Tenant"
@@ -88,13 +88,8 @@ func getOrganization(c *gin.Context) string {
 	return c.GetString("organization")
 }
 
-// respondStoreError maps a store failure to the status that describes it. A
-// missing row is the caller's 404; anything else — a lost connection, a
-// failed query — is a server-side fault, and its detail is logged rather than
-// returned. Handlers keep their own error codes so the payload stays
-// action-specific.
 func respondStoreError(c *gin.Context, err error, code, notFoundMessage, failureMessage string) {
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, store.ErrNotFound) {
 		c.JSON(http.StatusNotFound, api.NewError(code, notFoundMessage))
 		return
 	}

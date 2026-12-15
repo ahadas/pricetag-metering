@@ -12,26 +12,26 @@ import (
 
 type failingFlagStore struct {
 	*fakeKeyStore
-	readErr   error
-	writeErr  error
-	deleteErr error
+	readErr   store.StoreError
+	writeErr  store.StoreError
+	deleteErr store.StoreError
 }
 
-func (f *failingFlagStore) GetKey(ctx context.Context, tenant, key string) (string, error) {
+func (f *failingFlagStore) GetKey(ctx context.Context, tenant, key string) (string, store.StoreError) {
 	if f.readErr != nil {
 		return "", f.readErr
 	}
 	return f.fakeKeyStore.GetKey(ctx, tenant, key)
 }
 
-func (f *failingFlagStore) SetKey(ctx context.Context, tenant, key, value string) error {
+func (f *failingFlagStore) SetKey(ctx context.Context, tenant, key, value string) store.StoreError {
 	if f.writeErr != nil {
 		return f.writeErr
 	}
 	return f.fakeKeyStore.SetKey(ctx, tenant, key, value)
 }
 
-func (f *failingFlagStore) DeleteKey(ctx context.Context, tenant, key string) error {
+func (f *failingFlagStore) DeleteKey(ctx context.Context, tenant, key string) store.StoreError {
 	if f.deleteErr != nil {
 		return f.deleteErr
 	}
@@ -138,7 +138,7 @@ func TestFlagStorageErrorsStopRecompute(t *testing.T) {
 	subject := api.Subject{Kind: api.SubjectKindUser, Name: "alice"}
 	key := admission.BuildAdmissionKey(tenantID, subject, resource, "")
 	targets := []store.ChargeTarget{{Identity: api.Identity{User: "alice", Tenant: tenantID}, Resource: resource}}
-	wantErr := errors.New("redis unavailable")
+	wantErr := store.NewErrInternal("redis unavailable")
 
 	for _, tc := range []struct {
 		name string
@@ -179,7 +179,7 @@ func TestRecomputeFlagRejectsUnreadableBalance(t *testing.T) {
 	flagKey := admission.BuildAdmissionKey(tenantID, subject, resource, "")
 	baseKV.data[flagKey] = string(admission.StateDeny)
 	identity := api.Identity{User: "alice", Tenant: tenantID}
-	wantErr := errors.New("redis unavailable")
+	wantErr := store.NewErrInternal("redis unavailable")
 
 	for _, tc := range []struct {
 		name string

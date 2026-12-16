@@ -55,7 +55,7 @@ func TestStateForBalance(t *testing.T) {
 	}{
 		{100, nil, StateAllow},
 		{1, nil, StateAllow},
-		{0, nil, StateDeny},  // zero balance denies — a limit=0 budget blocks immediately
+		{0, nil, StateDeny}, // zero balance denies — a limit=0 budget blocks immediately
 		{0, &api.OverageSpec{}, StateOver},
 		{-1, nil, StateDeny},
 		{-1000, &api.OverageSpec{}, StateOver},

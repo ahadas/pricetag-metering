@@ -258,7 +258,10 @@ func Rebuild(ctx context.Context, s store.Store, kv store.KeyStore, budget api.B
 	if err := rebuildUserBalances(ctx, s, kv, budget); err != nil {
 		return err
 	}
-	return recomputeFlags(ctx, s, kv, budget.Metadata.TenantID, budget.Metadata.ID)
+	if err := recomputeFlags(ctx, s, kv, budget.Metadata.TenantID, budget.Metadata.ID); err != nil {
+		return err
+	}
+	return deleteStaleUserKeys(ctx, s, kv, budget)
 }
 
 // RebuildBalance derives a budget's current balance from the ledger and writes
@@ -377,10 +380,11 @@ func rebuildUserBalance(ctx context.Context, s store.Store, kv store.KeyStore, b
 	return bal, nil
 }
 
-// rebuildUserBalances writes per-user balance keys for every user who has
-// ever been charged against the budget, but only when at least one policy
-// referencing the budget has user allocation. It is a no-op when all
-// policies use shared allocation.
+// rebuildUserBalances rebuilds per-user balance keys for users with charges
+// in the current billing period, and deletes stale user admission and balance
+// keys for users who only had charges in previous periods. A user who left
+// the group and has no current-period charges gets their keys cleaned up
+// rather than perpetually rewritten from historical data.
 func rebuildUserBalances(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) error {
 	tenantID := budget.Metadata.TenantID
 	policies, err := s.FindPoliciesForBudget(ctx, tenantID, budget.Metadata.ID)
@@ -398,19 +402,98 @@ func rebuildUserBalances(ctx context.Context, s store.Store, kv store.KeyStore, 
 		return nil
 	}
 
-	targets, err := s.ListChargeTargets(ctx, tenantID, budget.Metadata.ID)
-	if err != nil {
-		return fmt.Errorf("list charge targets: %w", err)
+	now := time.Now().UTC()
+	d, parseErr := period.Parse(budget.Spec.PeriodDuration)
+	if parseErr != nil {
+		return fmt.Errorf("parse period duration %q: %w", budget.Spec.PeriodDuration, parseErr)
 	}
-	seen := make(map[string]bool)
-	for _, t := range targets {
+	window, parseErr := period.WindowAt(budget.Spec.PeriodStart, d, now)
+	if parseErr != nil {
+		return parseErr
+	}
+
+	// Rebuild balances only for users active in the current period.
+	currentTargets, err := s.ListChargeTargetsInWindow(ctx, tenantID, budget.Metadata.ID, window.CurrentStart, now)
+	if err != nil {
+		return fmt.Errorf("list current-period charge targets: %w", err)
+	}
+	activeUsers := make(map[string]bool)
+	for _, t := range currentTargets {
 		user := t.Identity.User
-		if user == "" || seen[user] {
+		if user == "" || activeUsers[user] {
 			continue
 		}
-		seen[user] = true
+		activeUsers[user] = true
 		if _, err := rebuildUserBalance(ctx, s, kv, budget, user); err != nil {
 			return fmt.Errorf("rebuild user balance for %s: %w", user, err)
+		}
+	}
+
+	return nil
+}
+
+// deleteStaleUserKeys removes per-user balance and admission keys for users
+// who had charges in previous periods but not in the current one. Must run
+// after recomputeFlags so the cleanup is not undone by the flag rewrite.
+func deleteStaleUserKeys(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) error {
+	tenantID := budget.Metadata.TenantID
+	policies, err := s.FindPoliciesForBudget(ctx, tenantID, budget.Metadata.ID)
+	if err != nil {
+		return fmt.Errorf("find policies: %w", err)
+	}
+	hasUserAlloc := false
+	for _, p := range policies {
+		if p.Spec.EffectiveAllocation() == api.AllocationUser {
+			hasUserAlloc = true
+			break
+		}
+	}
+	if !hasUserAlloc {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	d, parseErr := period.Parse(budget.Spec.PeriodDuration)
+	if parseErr != nil {
+		return fmt.Errorf("parse period duration %q: %w", budget.Spec.PeriodDuration, parseErr)
+	}
+	window, parseErr := period.WindowAt(budget.Spec.PeriodStart, d, now)
+	if parseErr != nil {
+		return parseErr
+	}
+
+	currentTargets, err := s.ListChargeTargetsInWindow(ctx, tenantID, budget.Metadata.ID, window.CurrentStart, now)
+	if err != nil {
+		return fmt.Errorf("list current-period charge targets: %w", err)
+	}
+	activeUsers := make(map[string]bool)
+	for _, t := range currentTargets {
+		if t.Identity.User != "" {
+			activeUsers[t.Identity.User] = true
+		}
+	}
+
+	allTargets, err := s.ListChargeTargets(ctx, tenantID, budget.Metadata.ID)
+	if err != nil {
+		return fmt.Errorf("list all charge targets: %w", err)
+	}
+	for _, t := range allTargets {
+		user := t.Identity.User
+		if user == "" || activeUsers[user] {
+			continue
+		}
+		balanceKey := admission.BuildUserBalanceKey(tenantID, budget.Metadata.ID, user)
+		if err := kv.DeleteKey(ctx, tenantID, balanceKey); err != nil {
+			return fmt.Errorf("delete stale user balance key for %s: %w", user, err)
+		}
+		for _, p := range policies {
+			if p.Spec.EffectiveAllocation() != api.AllocationUser {
+				continue
+			}
+			admitKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: user}, t.Resource, t.Identity.Organization)
+			if err := kv.DeleteKey(ctx, tenantID, admitKey); err != nil {
+				return fmt.Errorf("delete stale user admission key for %s: %w", user, err)
+			}
 		}
 	}
 	return nil
@@ -459,5 +542,8 @@ func (r *Renewer) renew(ctx context.Context, rn *store.BudgetRenewal) error {
 	// Lift the flags the old balance had driven to deny/over — without
 	// this, a renewed budget keeps denying its identities until their next
 	// event, and a hard-denied identity produces no events at all.
-	return recomputeFlags(ctx, r.store, r.kv, tenantID, budget.Metadata.ID)
+	if err := recomputeFlags(ctx, r.store, r.kv, tenantID, budget.Metadata.ID); err != nil {
+		return err
+	}
+	return deleteStaleUserKeys(ctx, r.store, r.kv, budget)
 }

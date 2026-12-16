@@ -174,6 +174,7 @@ type fakeRenewalStore struct {
 	budget                  *api.BudgetResource
 	sumBudgetCharges        func(from, to time.Time) int64
 	sumBudgetChargesForUser func(user string, from, to time.Time) int64
+	windowTargets           []store.ChargeTarget
 }
 
 func (f *fakeRenewalStore) FindPoliciesWithRates(_ context.Context, _ string, _ api.Identity) ([]store.PolicyWithRates, store.StoreError) {
@@ -219,6 +220,13 @@ func (f *fakeRenewalStore) GetRate(_ context.Context, _, id string) (*api.RateRe
 }
 
 func (f *fakeRenewalStore) ListChargeTargets(_ context.Context, _, _ string) ([]store.ChargeTarget, store.StoreError) {
+	return f.targets, nil
+}
+
+func (f *fakeRenewalStore) ListChargeTargetsInWindow(_ context.Context, _, _ string, _, _ time.Time) ([]store.ChargeTarget, store.StoreError) {
+	if f.windowTargets != nil {
+		return f.windowTargets, nil
+	}
 	return f.targets, nil
 }
 
@@ -763,5 +771,88 @@ func TestRebuild_UserAllocationWritesPerUserBalances(t *testing.T) {
 	groupFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindGroup, Name: "eng"}, resource, "")
 	if _, exists := kv.data[groupFlagKey]; exists {
 		t.Error("group flag must not be written for user-allocation policy")
+	}
+}
+
+// Rebuild scopes per-user balance rebuilds to the current billing period and
+// deletes stale keys for users who only had charges in previous periods.
+func TestRebuild_UserAllocationDeletesStaleUserKeys(t *testing.T) {
+	userPolicy := api.BudgetPolicyResource{
+		Metadata: api.Metadata{ID: "p1", TenantID: tenantID},
+		Spec: api.BudgetPolicy{
+			BudgetRef: "budget-1", RateRef: "rate-1",
+			Subjects: []api.Subject{{Kind: api.SubjectKindGroup, Name: "eng"}},
+			Options:  &api.PolicyOptions{Allocation: api.AllocationUser},
+		},
+	}
+	budget := api.Budget{Limit: 1000, RenewalType: api.RenewalDrain}
+	s, kv := rebuildFixture(t, budget, []api.BudgetPolicyResource{userPolicy}, 0, 0)
+	s.rates["rate-1"] = &api.RateResource{Spec: api.Rate{Name: "rate-1", Items: []api.RateItem{{
+		Resource: map[string]string{},
+		Costs:    map[string]int64{"input_tokens": 1},
+	}}}}
+
+	resource := map[string]string{"model": "m1"}
+
+	// All-time targets: alice, bob, carol all ever charged against the budget.
+	s.targets = []store.ChargeTarget{
+		{Identity: api.Identity{User: "alice", Groups: []string{"eng"}, Tenant: tenantID}, Resource: resource},
+		{Identity: api.Identity{User: "bob", Groups: []string{"eng"}, Tenant: tenantID}, Resource: resource},
+		{Identity: api.Identity{User: "carol", Groups: []string{"eng"}, Tenant: tenantID}, Resource: resource},
+	}
+	// Current-period targets: only alice is active. Bob and carol had no
+	// charges in the current period (they left the group).
+	s.windowTargets = []store.ChargeTarget{
+		{Identity: api.Identity{User: "alice", Groups: []string{"eng"}, Tenant: tenantID}, Resource: resource},
+	}
+	s.sumBudgetChargesForUser = func(user string, from, to time.Time) int64 {
+		if user == "alice" {
+			return 200
+		}
+		return 0
+	}
+
+	// Seed stale keys for bob and carol as if a previous rebuild wrote them.
+	bobBalKey := admission.BuildUserBalanceKey(tenantID, "budget-1", "bob")
+	carolBalKey := admission.BuildUserBalanceKey(tenantID, "budget-1", "carol")
+	bobFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: "bob"}, resource, "")
+	carolFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: "carol"}, resource, "")
+	kv.data[bobBalKey] = "500"
+	kv.data[carolBalKey] = "-100"
+	kv.data[bobFlagKey] = string(admission.StateAllow)
+	kv.data[carolFlagKey] = string(admission.StateDeny)
+
+	if err := Rebuild(context.Background(), s, kv, *s.budget); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Alice's balance was rebuilt (1000 - 200 = 800).
+	aliceBalKey := admission.BuildUserBalanceKey(tenantID, "budget-1", "alice")
+	if got := kv.data[aliceBalKey]; got != "800" {
+		t.Errorf("alice per-user balance = %q, want 800", got)
+	}
+
+	// Bob and carol's balance keys were deleted.
+	if _, exists := kv.data[bobBalKey]; exists {
+		t.Error("bob's stale balance key should have been deleted")
+	}
+	if _, exists := kv.data[carolBalKey]; exists {
+		t.Error("carol's stale balance key should have been deleted")
+	}
+
+	// Bob and carol's admission keys were deleted.
+	if _, exists := kv.data[bobFlagKey]; exists {
+		t.Error("bob's stale admission key should have been deleted")
+	}
+	if _, exists := kv.data[carolFlagKey]; exists {
+		t.Error("carol's stale admission key should have been deleted")
+	}
+
+	// Verify deletions were tracked.
+	if !kv.deleted[bobBalKey] {
+		t.Error("expected bob's balance key deletion to be recorded")
+	}
+	if !kv.deleted[carolFlagKey] {
+		t.Error("expected carol's admission key deletion to be recorded")
 	}
 }

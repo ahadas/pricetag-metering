@@ -935,6 +935,40 @@ func (s *PGStore) ListChargeTargets(ctx context.Context, tenantID, budgetID stri
 	return targets, nil
 }
 
+func (s *PGStore) ListChargeTargetsInWindow(ctx context.Context, tenantID, budgetID string, from, to time.Time) ([]store.ChargeTarget, store.StoreError) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT u.identity, u.resource
+		 FROM usage u JOIN usage_charges c ON c.usage_id = u.id
+		 WHERE u.tenant_id = $1 AND c.budget_ref = $2
+		   AND u.timestamp >= $3 AND u.timestamp < $4`,
+		tenantID, budgetID, from, to)
+	if err != nil {
+		return nil, store.NewErrInternal("list charge targets in window", err)
+	}
+	defer rows.Close()
+
+	var targets []store.ChargeTarget
+	for rows.Next() {
+		var identityJSON, resourceJSON []byte
+		if err := rows.Scan(&identityJSON, &resourceJSON); err != nil {
+			return nil, store.NewErrInternal("scan charge target", err)
+		}
+		var target store.ChargeTarget
+		if err := json.Unmarshal(identityJSON, &target.Identity); err != nil {
+			return nil, store.NewErrInternal("unmarshal charge target identity", err)
+		}
+		if err := json.Unmarshal(resourceJSON, &target.Resource); err != nil {
+			return nil, store.NewErrInternal("unmarshal charge target resource", err)
+		}
+		target.Identity.Tenant = tenantID
+		targets = append(targets, target)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, store.NewErrInternal("list charge targets in window iteration", err)
+	}
+	return targets, nil
+}
+
 // Usage
 
 // SettleUsage persists the usage event and its per-budget charges in one

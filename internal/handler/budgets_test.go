@@ -91,6 +91,10 @@ func (s *budgetStore) ListChargeTargets(context.Context, string, string) ([]stor
 	return s.targets, nil
 }
 
+func (s *budgetStore) ListChargeTargetsInWindow(context.Context, string, string, time.Time, time.Time) ([]store.ChargeTarget, store.StoreError) {
+	return s.targets, nil
+}
+
 func (s *budgetStore) FindPoliciesWithRates(context.Context, string, api.Identity) ([]store.PolicyWithRates, store.StoreError) {
 	return s.policies, nil
 }

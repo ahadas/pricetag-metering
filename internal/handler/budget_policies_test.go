@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/opendatahub-io/ai-metering-service/internal/admission"
@@ -67,6 +68,10 @@ func (s *policyStore) ListChargeTargets(ctx context.Context, tenantID, budgetID 
 	if s.listTargetsErr != nil {
 		return nil, s.listTargetsErr
 	}
+	return s.targets, nil
+}
+
+func (s *policyStore) ListChargeTargetsInWindow(_ context.Context, _, _ string, _, _ time.Time) ([]store.ChargeTarget, store.StoreError) {
 	return s.targets, nil
 }
 

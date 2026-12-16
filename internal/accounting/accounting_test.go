@@ -404,18 +404,18 @@ func TestResolveCharges_OverageRateAppliedWhenBudgetExhausted(t *testing.T) {
 		t.Fatalf("expected rate_ref rate-overage, got %s", charges[0].RateRef)
 	}
 
-	// Budget exactly at zero — normal rate still applies (overage starts
-	// when balance goes negative, not at zero).
+	// Budget exactly at zero — overage rate applies (a limit=0 budget
+	// must deny or charge at overage from the first request).
 	kv.balances["ai-metering:acme-corp:balance:budget-1"] = 0
 	charges, err = ResolveCharges(context.Background(), s, kv, "acme-corp", event)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if charges[0].BUCost != normalCost {
-		t.Fatalf("at zero balance expected normal cost %d, got %d", normalCost, charges[0].BUCost)
+	if charges[0].BUCost != overageCost {
+		t.Fatalf("at zero balance expected overage cost %d, got %d", overageCost, charges[0].BUCost)
 	}
-	if charges[0].RateRef != "rate-normal" {
-		t.Fatalf("at zero balance expected rate_ref rate-normal, got %s", charges[0].RateRef)
+	if charges[0].RateRef != "rate-overage" {
+		t.Fatalf("at zero balance expected rate_ref rate-overage, got %s", charges[0].RateRef)
 	}
 }
 

@@ -130,6 +130,14 @@ func (h *BudgetPoliciesHandler) validate(ctx context.Context, tenantID, selfID s
 				fmt.Sprintf("overage rate_ref %q does not resolve to an existing rate", policy.Overage.RateRef))
 		}
 	}
+	if policy.Options != nil && policy.Options.Allocation != "" {
+		switch policy.Options.Allocation {
+		case api.AllocationShared, api.AllocationUser:
+		default:
+			return api.NewError(api.ErrInvalidBudgetPolicy,
+				fmt.Sprintf("allocation %q is not supported; must be one of shared, user", policy.Options.Allocation))
+		}
+	}
 	if err := h.conflictingRate(ctx, tenantID, selfID, policy); err != nil {
 		return err
 	}

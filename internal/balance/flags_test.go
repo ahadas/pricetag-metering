@@ -169,6 +169,36 @@ func TestFlagStorageErrorsStopRecompute(t *testing.T) {
 	}
 }
 
+// Per-user allocation: the flag recompute reads the per-user balance key,
+// not the shared one.
+func TestRecomputeFlag_UserAllocationReadsPerUserBalance(t *testing.T) {
+	resource := map[string]string{"model": "m1"}
+	subject := api.Subject{Kind: api.SubjectKindGroup, Name: "eng"}
+	policy := api.BudgetPolicyResource{Spec: api.BudgetPolicy{
+		BudgetRef: "b1", RateRef: "rate-1",
+		Subjects: []api.Subject{subject},
+		Options:  &api.PolicyOptions{Allocation: api.AllocationUser},
+	}}
+
+	s, kv := recomputeFixture(t, map[string]int64{}, []api.BudgetPolicyResource{policy})
+	// Set the per-user balance key for alice (positive → allow).
+	userKey := admission.BuildUserBalanceKey(tenantID, "b1", "alice")
+	kv.data[userKey] = "100"
+	// Set the shared balance key to negative (would deny if read).
+	sharedKey := admission.BuildBalanceKey(tenantID, "b1")
+	kv.data[sharedKey] = "-50"
+
+	identity := api.Identity{User: "alice", Groups: []string{"eng"}, Tenant: tenantID}
+	if err := recomputeFlag(context.Background(), s, kv, tenantID, identity, resource); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	flagKey := admission.BuildAdmissionKey(tenantID, subject, resource, "")
+	if got := kv.data[flagKey]; got != string(admission.StateAllow) {
+		t.Fatalf("flag = %q, want allow (per-user balance is positive)", got)
+	}
+}
+
 func TestRecomputeFlagRejectsUnreadableBalance(t *testing.T) {
 	resource := map[string]string{"model": "m1"}
 	subject := api.Subject{Kind: api.SubjectKindUser, Name: "alice"}

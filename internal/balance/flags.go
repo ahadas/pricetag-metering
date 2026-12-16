@@ -64,7 +64,11 @@ func resolveFlagStates(ctx context.Context, s store.Store, kv store.KeyStore, te
 	states := make(map[string]admission.State)
 	for _, a := range applicable {
 		var balance int64
-		balanceStr, err := kv.GetKey(ctx, tenantID, admission.BuildBalanceKey(tenantID, a.Policy.Spec.BudgetRef))
+		balanceKey := admission.BuildBalanceKey(tenantID, a.Policy.Spec.BudgetRef)
+		if a.Policy.Spec.EffectiveAllocation() == api.AllocationUser && identity.User != "" {
+			balanceKey = admission.BuildUserBalanceKey(tenantID, a.Policy.Spec.BudgetRef, identity.User)
+		}
+		balanceStr, err := kv.GetKey(ctx, tenantID, balanceKey)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			// Redis has no balance state for this budget — lost to a flush
@@ -82,7 +86,11 @@ func resolveFlagStates(ctx context.Context, s store.Store, kv store.KeyStore, te
 				return nil, fmt.Errorf("get budget %s: %w", a.Policy.Spec.BudgetRef, err)
 			}
 			var rebuildErr error
-			balance, rebuildErr = rebuildBalance(ctx, s, kv, *budget)
+			if a.Policy.Spec.EffectiveAllocation() == api.AllocationUser && identity.User != "" {
+				balance, rebuildErr = rebuildUserBalance(ctx, s, kv, *budget, identity.User)
+			} else {
+				balance, rebuildErr = rebuildBalance(ctx, s, kv, *budget)
+			}
 			if rebuildErr != nil {
 				return nil, fmt.Errorf("rebuild balance for budget %s: %w", a.Policy.Spec.BudgetRef, rebuildErr)
 			}

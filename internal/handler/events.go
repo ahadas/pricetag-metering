@@ -129,7 +129,7 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 		return
 	}
 
-	if err := h.decrementBalances(c.Request.Context(), tenantID, event.ID, s); err != nil {
+	if err := h.decrementBalances(c.Request.Context(), tenantID, &event, s); err != nil {
 		log.Printf("account for event %s: %v", event.ID, err)
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotUpdateBalance, "failed to update balance"))
 		return
@@ -245,9 +245,13 @@ func (h *EventsHandler) settleUsage(ctx context.Context, tenantID string, event 
 // counters — one decrement per budget, at the winning charge's cost — and
 // records the post-decrement balances (and their gauges). Balances may go
 // negative — that is overage, not an error.
-func (h *EventsHandler) decrementBalances(ctx context.Context, tenantID, eventID string, s *settlement) error {
+//
+// For per-user allocation policies the counter is per (budget, user);
+// for shared allocation (the default) it is per budget.
+func (h *EventsHandler) decrementBalances(ctx context.Context, tenantID string, event *api.CloudEvent, s *settlement) error {
 	s.balances = make(map[string]int64, len(s.settled))
 	decremented := make(map[string]bool)
+	user := event.Data.Identity.User
 	for _, charge := range s.charges {
 		ref := charge.Policy.Spec.BudgetRef
 		if !s.settled[ref] || decremented[ref] {
@@ -255,14 +259,21 @@ func (h *EventsHandler) decrementBalances(ctx context.Context, tenantID, eventID
 		}
 		decremented[ref] = true
 
-		remaining, err := h.applyCharge(ctx, tenantID, ref, s.costs[ref])
+		balanceKey := admission.BuildBalanceKey(tenantID, ref)
+		allocUser := ""
+		if charge.Policy.Spec.EffectiveAllocation() == api.AllocationUser {
+			balanceKey = admission.BuildUserBalanceKey(tenantID, ref, user)
+			allocUser = user
+		}
+
+		remaining, err := h.applyCharge(ctx, tenantID, ref, balanceKey, s.costs[ref], allocUser)
 		if err != nil {
 			return err
 		}
 		s.balances[ref] = remaining
 		metrics.SetBudgetBalance(tenantID, ref, remaining)
 		if remaining < 0 {
-			log.Printf("overage for event %s budget %s: %d", eventID, ref, remaining)
+			log.Printf("overage for event %s budget %s: %d", event.ID, ref, remaining)
 		}
 	}
 	return nil
@@ -288,13 +299,15 @@ func (h *EventsHandler) decrementBalances(ctx context.Context, tenantID, eventID
 // windows are bounded by the reconcile interval — the same bound renewal and
 // reconcile already accept — and serialising them would mean a lock on the
 // ingest hot path, which is not worth it for a post-flush-only case.
-func (h *EventsHandler) applyCharge(ctx context.Context, tenantID, budgetRef string, cost int64) (int64, error) {
-	balanceKey := admission.BuildBalanceKey(tenantID, budgetRef)
+// applyCharge decrements a budget's balance counter, rebuilding it from the
+// ledger first when Redis has lost it. The balanceKey selects the counter:
+// shared (per budget) or per-user, depending on the policy's allocation.
+// allocUser is the user identity for per-user allocation (empty for shared).
+func (h *EventsHandler) applyCharge(ctx context.Context, tenantID, budgetRef, balanceKey string, cost int64, allocUser string) (int64, error) {
 	if _, err := h.kvStore.GetKey(ctx, tenantID, balanceKey); err != nil {
 		if !errors.Is(err, store.ErrNotFound) {
 			return 0, fmt.Errorf("read balance for budget %s: %w", budgetRef, err)
 		}
-		// Redis has no counter for this budget — lost to a flush or failover.
 		budget, err := h.store.GetBudget(ctx, tenantID, budgetRef)
 		if errors.Is(err, store.ErrNotFound) {
 			return 0, nil
@@ -302,7 +315,13 @@ func (h *EventsHandler) applyCharge(ctx context.Context, tenantID, budgetRef str
 		if err != nil {
 			return 0, fmt.Errorf("get budget %s: %w", budgetRef, err)
 		}
-		rebuilt, rebuildErr := balance.RebuildBalance(ctx, h.store, h.kvStore, *budget)
+		var rebuilt int64
+		var rebuildErr error
+		if allocUser != "" {
+			rebuilt, rebuildErr = balance.RebuildUserBalance(ctx, h.store, h.kvStore, *budget, allocUser)
+		} else {
+			rebuilt, rebuildErr = balance.RebuildBalance(ctx, h.store, h.kvStore, *budget)
+		}
 		if rebuildErr != nil {
 			return 0, fmt.Errorf("rebuild balance for budget %s: %w", budgetRef, rebuildErr)
 		}

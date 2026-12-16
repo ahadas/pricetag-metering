@@ -96,6 +96,7 @@ type fakeKV struct {
 	store.KeyStore
 	balance   int64
 	decrCalls int
+	decrKeys  []string
 	set       map[string]string
 	// missing simulates a flushed Redis: the balance counter is absent.
 	missing bool
@@ -107,6 +108,7 @@ func newFakeKV(balance int64) *fakeKV {
 
 func (k *fakeKV) DecrKey(ctx context.Context, tenantID, key string, value int64) (int64, store.StoreError) {
 	k.decrCalls++
+	k.decrKeys = append(k.decrKeys, key)
 	k.balance -= value
 	return k.balance, nil
 }
@@ -348,7 +350,8 @@ func TestApplyChargeSkipsBudgetThatNoLongerExists(t *testing.T) {
 	kv := h.kvStore.(*fakeKV)
 	kv.missing = true
 
-	remaining, err := h.applyCharge(context.Background(), "acme-corp", "gone-budget", 10)
+	balanceKey := admission.BuildBalanceKey("acme-corp", "gone-budget")
+	remaining, err := h.applyCharge(context.Background(), "acme-corp", "gone-budget", balanceKey, 10, "")
 	if err != nil {
 		t.Fatalf("applyCharge: %v", err)
 	}
@@ -357,5 +360,41 @@ func TestApplyChargeSkipsBudgetThatNoLongerExists(t *testing.T) {
 	}
 	if kv.decrCalls != 0 {
 		t.Errorf("DecrKey calls = %d, want 0", kv.decrCalls)
+	}
+}
+
+// Per-user allocation: the ingest path decrements the per-user balance key
+// (balance:{budget_id}:user:{user}) instead of the shared key (balance:{budget_id}).
+func TestIngestUserAllocationDecrementsPerUserKey(t *testing.T) {
+	resource := map[string]string{"model": "m1"}
+	groupKey := admission.BuildAdmissionKey("acme-corp",
+		api.Subject{Kind: api.SubjectKindGroup, Name: "team"}, resource, "")
+
+	fs := &fakeStore{
+		policies: []store.PolicyWithRates{
+			paired(api.BudgetPolicyResource{Spec: api.BudgetPolicy{
+				BudgetRef: "b1",
+				RateRef:   "r1",
+				Subjects:  []api.Subject{{Kind: api.SubjectKindGroup, Name: "team"}},
+				Options:   &api.PolicyOptions{Allocation: api.AllocationUser},
+			}}, []api.RateItem{{Resource: resource, Costs: map[string]int64{"input_tokens": 2}}}),
+		},
+		chargeInserted: []bool{true},
+	}
+	kv := newFakeKV(100)
+
+	if code := ingestEvent(t, fs, kv, usageEvent()); code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", code, http.StatusNoContent)
+	}
+
+	if kv.decrCalls != 1 {
+		t.Fatalf("DecrKey calls = %d, want 1", kv.decrCalls)
+	}
+	wantKey := admission.BuildUserBalanceKey("acme-corp", "b1", "alice")
+	if len(kv.decrKeys) == 0 || kv.decrKeys[0] != wantKey {
+		t.Errorf("decremented key = %q, want per-user key %q", kv.decrKeys, wantKey)
+	}
+	if got := kv.set[groupKey]; got != string(admission.StateAllow) {
+		t.Errorf("group flag = %q, want allow (balance still positive)", got)
 	}
 }

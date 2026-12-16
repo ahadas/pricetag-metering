@@ -248,8 +248,14 @@ func (r *Renewer) reconcileBudget(ctx context.Context, budget api.BudgetResource
 // grounds other than a usage-event charge funnels through here — renewal
 // refills, reconcile passes, lazy rebuilds, budget updates — so they all
 // produce the same value and cannot fight each other.
+//
+// When any policy referencing the budget has user allocation, Rebuild also
+// writes per-user balance keys for every user who has ever been charged.
 func Rebuild(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) error {
 	if _, err := RebuildBalance(ctx, s, kv, budget); err != nil {
+		return err
+	}
+	if err := rebuildUserBalances(ctx, s, kv, budget); err != nil {
 		return err
 	}
 	return recomputeFlags(ctx, s, kv, budget.Metadata.TenantID, budget.Metadata.ID)
@@ -322,6 +328,94 @@ func rebuildBalance(ctx context.Context, s store.Store, kv store.KeyStore, budge
 	return balance, nil
 }
 
+// RebuildUserBalance derives one user's balance for a budget from the ledger
+// and writes it to Redis. Used by the ingest path when a per-user balance key
+// is missing.
+func RebuildUserBalance(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource, user string) (int64, error) {
+	return rebuildUserBalance(ctx, s, kv, budget, user)
+}
+
+// rebuildUserBalance derives one user's current balance from the ledger and
+// writes it to the per-user Redis key. The logic mirrors rebuildBalance but
+// scopes spend to a single user via SumBudgetChargesForUser.
+func rebuildUserBalance(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource, user string) (int64, error) {
+	tenantID := budget.Metadata.TenantID
+	now := time.Now().UTC()
+
+	d, err := period.Parse(budget.Spec.PeriodDuration)
+	if err != nil {
+		return 0, fmt.Errorf("parse period duration %q: %w", budget.Spec.PeriodDuration, err)
+	}
+	window, err := period.WindowAt(budget.Spec.PeriodStart, d, now)
+	if err != nil {
+		return 0, err
+	}
+
+	policies, err := s.FindPoliciesForBudget(ctx, tenantID, budget.Metadata.ID)
+	if err != nil {
+		return 0, fmt.Errorf("find policies: %w", err)
+	}
+
+	opening := budget.Spec.Limit
+	if !window.PrevStart.Equal(window.CurrentStart) {
+		prevSpent, err := s.SumBudgetChargesForUser(ctx, tenantID, budget.Metadata.ID, user, window.PrevStart, window.CurrentStart)
+		if err != nil {
+			return 0, fmt.Errorf("sum previous period user charges: %w", err)
+		}
+		opening = NewBalance(budget.Spec, policies, prevSpent)
+	}
+	currentSpent, err := s.SumBudgetChargesForUser(ctx, tenantID, budget.Metadata.ID, user, window.CurrentStart, now)
+	if err != nil {
+		return 0, fmt.Errorf("sum current period user charges: %w", err)
+	}
+
+	bal := opening - currentSpent
+	balanceKey := admission.BuildUserBalanceKey(tenantID, budget.Metadata.ID, user)
+	if err := kv.SetKey(ctx, tenantID, balanceKey, strconv.FormatInt(bal, 10)); err != nil {
+		return 0, fmt.Errorf("set user balance: %w", err)
+	}
+	return bal, nil
+}
+
+// rebuildUserBalances writes per-user balance keys for every user who has
+// ever been charged against the budget, but only when at least one policy
+// referencing the budget has user allocation. It is a no-op when all
+// policies use shared allocation.
+func rebuildUserBalances(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) error {
+	tenantID := budget.Metadata.TenantID
+	policies, err := s.FindPoliciesForBudget(ctx, tenantID, budget.Metadata.ID)
+	if err != nil {
+		return fmt.Errorf("find policies: %w", err)
+	}
+	hasUserAlloc := false
+	for _, p := range policies {
+		if p.Spec.EffectiveAllocation() == api.AllocationUser {
+			hasUserAlloc = true
+			break
+		}
+	}
+	if !hasUserAlloc {
+		return nil
+	}
+
+	targets, err := s.ListChargeTargets(ctx, tenantID, budget.Metadata.ID)
+	if err != nil {
+		return fmt.Errorf("list charge targets: %w", err)
+	}
+	seen := make(map[string]bool)
+	for _, t := range targets {
+		user := t.Identity.User
+		if user == "" || seen[user] {
+			continue
+		}
+		seen[user] = true
+		if _, err := rebuildUserBalance(ctx, s, kv, budget, user); err != nil {
+			return fmt.Errorf("rebuild user balance for %s: %w", user, err)
+		}
+	}
+	return nil
+}
+
 // renew applies one due budget's renewal. It runs inside the store's
 // renewal transaction: the Redis writes below precede the claim's commit,
 // so a crash mid-renewal is retried rather than skipped.
@@ -355,6 +449,11 @@ func (r *Renewer) renew(ctx context.Context, rn *store.BudgetRenewal) error {
 	metrics.SetBudgetBalance(tenantID, budget.Metadata.ID, newBalance)
 	if err := r.kv.SetKey(ctx, tenantID, balanceKey, strconv.FormatInt(newBalance, 10)); err != nil {
 		return fmt.Errorf("set balance for budget %s: %w", budget.Metadata.ID, err)
+	}
+
+	// Rebuild per-user balance keys when any policy has user allocation.
+	if err := rebuildUserBalances(ctx, r.store, r.kv, budget); err != nil {
+		return fmt.Errorf("rebuild user balances for budget %s: %w", budget.Metadata.ID, err)
 	}
 
 	// Lift the flags the old balance had driven to deny/over — without

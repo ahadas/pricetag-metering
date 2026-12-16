@@ -429,3 +429,52 @@ func TestBudgetPolicyDelete_RetryAfterRecomputeFailure(t *testing.T) {
 		t.Fatal("retry: row not deleted after successful recompute")
 	}
 }
+
+func TestCreatePolicyAcceptsValidAllocation(t *testing.T) {
+	ps := &policyStore{}
+	for _, alloc := range []string{"shared", "user"} {
+		p := api.BudgetPolicy{
+			BudgetRef: "b1", RateRef: "r1",
+			Subjects: []api.Subject{subj(api.SubjectKindGroup, "eng")},
+			Options:  &api.PolicyOptions{Allocation: alloc},
+		}
+		if code := submitPolicy(t, ps, http.MethodPost, "/policies", p); code != http.StatusCreated {
+			t.Errorf("allocation %q: status = %d, want %d", alloc, code, http.StatusCreated)
+		}
+	}
+}
+
+func TestCreatePolicyRejectsInvalidAllocation(t *testing.T) {
+	ps := &policyStore{}
+	p := api.BudgetPolicy{
+		BudgetRef: "b1", RateRef: "r1",
+		Subjects: []api.Subject{subj(api.SubjectKindGroup, "eng")},
+		Options:  &api.PolicyOptions{Allocation: "bogus"},
+	}
+	if code := submitPolicy(t, ps, http.MethodPost, "/policies", p); code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d (invalid allocation)", code, http.StatusBadRequest)
+	}
+}
+
+func TestCreatePolicyAcceptsNilOptions(t *testing.T) {
+	ps := &policyStore{}
+	p := api.BudgetPolicy{
+		BudgetRef: "b1", RateRef: "r1",
+		Subjects: []api.Subject{subj(api.SubjectKindUser, "alice")},
+	}
+	if code := submitPolicy(t, ps, http.MethodPost, "/policies", p); code != http.StatusCreated {
+		t.Errorf("status = %d, want %d (nil options)", code, http.StatusCreated)
+	}
+}
+
+func TestCreatePolicyAcceptsEmptyAllocation(t *testing.T) {
+	ps := &policyStore{}
+	p := api.BudgetPolicy{
+		BudgetRef: "b1", RateRef: "r1",
+		Subjects: []api.Subject{subj(api.SubjectKindUser, "alice")},
+		Options:  &api.PolicyOptions{},
+	}
+	if code := submitPolicy(t, ps, http.MethodPost, "/policies", p); code != http.StatusCreated {
+		t.Errorf("status = %d, want %d (empty allocation)", code, http.StatusCreated)
+	}
+}

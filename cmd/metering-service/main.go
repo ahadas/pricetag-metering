@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/fips140"
 	"database/sql"
 	"flag"
 	"fmt"
@@ -22,6 +23,9 @@ func main() {
 	configDir := flag.String("config-dir", "./", "directory containing config and secrets yaml files")
 	debug := flag.Bool("debug", false, "enable debug endpoints")
 	flag.Parse()
+
+	// enabled follows the host when the image is built with fips140=auto.
+	log.Printf("FIPS 140-3 module %s enabled=%t", fips140.Version(), fips140.Enabled())
 
 	cfg, err := config.Load(*configDir)
 	if err != nil {

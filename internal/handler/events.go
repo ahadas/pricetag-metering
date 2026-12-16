@@ -262,6 +262,10 @@ func (h *EventsHandler) decrementBalances(ctx context.Context, tenantID string, 
 		balanceKey := admission.BuildBalanceKey(tenantID, ref)
 		allocUser := ""
 		if charge.Policy.Spec.EffectiveAllocation() == api.AllocationUser {
+			if user == "" {
+				log.Printf("skipping user-allocation charge for budget %s: event %s has no user identity", ref, event.ID)
+				continue
+			}
 			balanceKey = admission.BuildUserBalanceKey(tenantID, ref, user)
 			allocUser = user
 		}

@@ -141,7 +141,7 @@ func writeFlagStates(ctx context.Context, kv store.KeyStore, tenantID string, st
 // that never clears. A key another still-matching policy produces is kept.
 func RecomputeTargets(
 	ctx context.Context, s store.Store, kv store.KeyStore, tenantID string,
-	targets []store.ChargeTarget, dropSubjects []api.Subject,
+	targets []store.ChargeTarget, dropSubjects []api.Subject, dropUserKeys bool,
 ) error {
 	for _, target := range targets {
 		states, err := resolveFlagStates(ctx, s, kv, tenantID, target.Identity, target.Resource)
@@ -155,6 +155,14 @@ func RecomputeTargets(
 			}
 			if err := kv.DeleteKey(ctx, tenantID, key); err != nil {
 				return fmt.Errorf("delete stale admission flag %s: %w", key, err)
+			}
+		}
+		if dropUserKeys && target.Identity.User != "" {
+			key := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: target.Identity.User}, target.Resource, target.Identity.Organization)
+			if _, kept := states[key]; !kept {
+				if err := kv.DeleteKey(ctx, tenantID, key); err != nil {
+					return fmt.Errorf("delete stale user admission flag %s: %w", key, err)
+				}
 			}
 		}
 		if err := writeFlagStates(ctx, kv, tenantID, states); err != nil {

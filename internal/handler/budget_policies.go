@@ -87,9 +87,10 @@ func (h *BudgetPoliciesHandler) Update(c *gin.Context) {
 	// A failure here leaves stale flags until the next renewal reconcile, so
 	// surface it.
 	dropped := droppedSubjects(previous.Spec.Subjects, policy.Subjects)
-	if len(dropped) > 0 || previous.Spec.BudgetRef != policy.BudgetRef {
+	dropUser := previous.Spec.EffectiveAllocation() == api.AllocationUser
+	if len(dropped) > 0 || previous.Spec.BudgetRef != policy.BudgetRef || dropUser {
 		if err := h.recomputeAfterPolicyChange(c.Request.Context(), tenantID,
-			[]string{previous.Spec.BudgetRef, policy.BudgetRef}, dropped); err != nil {
+			[]string{previous.Spec.BudgetRef, policy.BudgetRef}, dropped, dropUser); err != nil {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotUpdateBudgetPolicy,
 				"budget policy updated but admission flags could not be recomputed: "+err.Error()))
 			return
@@ -205,7 +206,8 @@ func (h *BudgetPoliciesHandler) Delete(c *gin.Context) {
 	// is still there and the caller can retry the whole operation. Deleting
 	// first would lose the subjects list needed for flag cleanup.
 	if err := h.recomputeAfterPolicyChange(c.Request.Context(), tenantID,
-		[]string{policy.Spec.BudgetRef}, policy.Spec.Subjects); err != nil {
+		[]string{policy.Spec.BudgetRef}, policy.Spec.Subjects,
+		policy.Spec.EffectiveAllocation() == api.AllocationUser); err != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotDeleteBudgetPolicy,
 			"failed to recompute admission flags before delete: "+err.Error()))
 		return
@@ -222,9 +224,9 @@ func (h *BudgetPoliciesHandler) Delete(c *gin.Context) {
 // the keys derived from subjects that no longer apply anywhere. It is the
 // repair half of a policy mutation: the mutation itself only touches Postgres.
 func (h *BudgetPoliciesHandler) recomputeAfterPolicyChange(
-	ctx context.Context, tenantID string, budgetRefs []string, dropSubjects []api.Subject,
+	ctx context.Context, tenantID string, budgetRefs []string, dropSubjects []api.Subject, dropUserKeys bool,
 ) error {
-	if h.kvStore == nil || (len(budgetRefs) == 0 && len(dropSubjects) == 0) {
+	if h.kvStore == nil || (len(budgetRefs) == 0 && len(dropSubjects) == 0 && !dropUserKeys) {
 		return nil
 	}
 	seen := make(map[string]bool, len(budgetRefs))
@@ -237,7 +239,7 @@ func (h *BudgetPoliciesHandler) recomputeAfterPolicyChange(
 		if err != nil {
 			return fmt.Errorf("list charge targets for budget %s: %w", budgetRef, err)
 		}
-		if err := balance.RecomputeTargets(ctx, h.store, h.kvStore, tenantID, targets, dropSubjects); err != nil {
+		if err := balance.RecomputeTargets(ctx, h.store, h.kvStore, tenantID, targets, dropSubjects, dropUserKeys); err != nil {
 			return err
 		}
 	}

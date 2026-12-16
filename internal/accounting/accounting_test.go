@@ -419,6 +419,58 @@ func TestResolveCharges_OverageRateAppliedWhenBudgetExhausted(t *testing.T) {
 	}
 }
 
+func TestResolveCharges_UserAllocationOverageReadsPerUserBalance(t *testing.T) {
+	overagePolicy := policy("p1", "budget-1", "rate-normal", api.Subject{Kind: api.SubjectKindGroup, Name: "eng"})
+	overagePolicy.Spec.Overage = &api.OverageSpec{RateRef: "rate-overage"}
+	overagePolicy.Spec.Options = &api.PolicyOptions{Allocation: api.AllocationUser}
+
+	s := &fakeStore{
+		policies: []api.BudgetPolicyResource{overagePolicy},
+		rates: map[string]*api.RateResource{
+			"rate-normal":  rate("rate-normal", api.RateItem{Resource: map[string]string{}, Costs: map[string]int64{"input_tokens": 10}}),
+			"rate-overage": rate("rate-overage", api.RateItem{Resource: map[string]string{}, Costs: map[string]int64{"input_tokens": 100}}),
+		},
+	}
+
+	// Shared balance is positive, but alice's per-user balance is exhausted.
+	kv := &fakeKVStore{balances: map[string]int64{
+		admission.BuildBalanceKey("acme-corp", "budget-1"):              1000,
+		admission.BuildUserBalanceKey("acme-corp", "budget-1", "alice"): -50,
+	}}
+	event := usageEvent("alice", []string{"eng"}, "", "claude", map[string]int64{"input_tokens": 5})
+	charges, err := ResolveCharges(context.Background(), s, kv, "acme-corp", event)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if charges[0].RateRef != "rate-overage" {
+		t.Fatalf("user-allocation overage: expected rate-overage, got %s", charges[0].RateRef)
+	}
+	if want := int64(5 * 100); charges[0].BUCost != want {
+		t.Fatalf("expected overage cost %d, got %d", want, charges[0].BUCost)
+	}
+}
+
+func TestResolveCharges_UserAllocationAdmissionKeysAreUserScoped(t *testing.T) {
+	p := policy("p1", "budget-1", "rate-1", api.Subject{Kind: api.SubjectKindGroup, Name: "eng"})
+	p.Spec.Options = &api.PolicyOptions{Allocation: api.AllocationUser}
+
+	s := &fakeStore{
+		policies: []api.BudgetPolicyResource{p},
+		rates:    map[string]*api.RateResource{"rate-1": rate("rate-1", api.RateItem{Resource: map[string]string{}, Costs: map[string]int64{"input_tokens": 1}})},
+	}
+	event := usageEvent("alice", []string{"eng"}, "", "claude", map[string]int64{"input_tokens": 5})
+	charges, err := ResolveCharges(context.Background(), s, &fakeKVStore{}, "acme-corp", event)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	keys := chargeKeys(t, charges)
+	userKey := tenantKey("user", "alice", event.Data.Resource)
+	groupKey := tenantKey("group", "eng", event.Data.Resource)
+	assertContains(t, keys, userKey)
+	assertNotContains(t, keys, groupKey)
+}
+
 func TestResolveCharges_NoOverageRateUsesNormalRate(t *testing.T) {
 	// Policy has soft overage but no overage rate_ref — normal rate applies
 	// even when the budget is exhausted.

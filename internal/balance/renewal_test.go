@@ -167,12 +167,13 @@ func (f *fakeKeyStore) setBalance(t *testing.T, tenantID, budgetID string, balan
 // store.Store; any other method panics via the nil embedded interface.
 type fakeRenewalStore struct {
 	store.Store
-	policies         []api.BudgetPolicyResource
-	budgetPolicies   []api.BudgetPolicyResource
-	rates            map[string]*api.RateResource
-	targets          []store.ChargeTarget
-	budget           *api.BudgetResource
-	sumBudgetCharges func(from, to time.Time) int64
+	policies                []api.BudgetPolicyResource
+	budgetPolicies          []api.BudgetPolicyResource
+	rates                   map[string]*api.RateResource
+	targets                 []store.ChargeTarget
+	budget                  *api.BudgetResource
+	sumBudgetCharges        func(from, to time.Time) int64
+	sumBudgetChargesForUser func(user string, from, to time.Time) int64
 }
 
 func (f *fakeRenewalStore) FindPoliciesWithRates(_ context.Context, _ string, _ api.Identity) ([]store.PolicyWithRates, store.StoreError) {
@@ -200,6 +201,13 @@ func (f *fakeRenewalStore) GetBudget(_ context.Context, _, id string) (*api.Budg
 
 func (f *fakeRenewalStore) SumBudgetCharges(_ context.Context, _, _ string, from, to time.Time) (int64, store.StoreError) {
 	return f.sumBudgetCharges(from, to), nil
+}
+
+func (f *fakeRenewalStore) SumBudgetChargesForUser(_ context.Context, _, _, user string, from, to time.Time) (int64, store.StoreError) {
+	if f.sumBudgetChargesForUser != nil {
+		return f.sumBudgetChargesForUser(user, from, to), nil
+	}
+	return 0, nil
 }
 
 func (f *fakeRenewalStore) GetRate(_ context.Context, _, id string) (*api.RateResource, store.StoreError) {
@@ -691,5 +699,69 @@ func TestComputeUtilizationFirstPeriod(t *testing.T) {
 	}
 	if u.BurnRate != nil || u.ProjectedExhaustion != nil {
 		t.Errorf("no burn rate or projection before 24h: %+v", u)
+	}
+}
+
+// Rebuild writes per-user balance keys when any policy has user allocation,
+// and the flags use user-scoped admission keys so two users are isolated.
+func TestRebuild_UserAllocationWritesPerUserBalances(t *testing.T) {
+	userPolicy := api.BudgetPolicyResource{
+		Metadata: api.Metadata{ID: "p1", TenantID: tenantID},
+		Spec: api.BudgetPolicy{
+			BudgetRef: "budget-1", RateRef: "rate-1",
+			Subjects: []api.Subject{{Kind: api.SubjectKindGroup, Name: "eng"}},
+			Options:  &api.PolicyOptions{Allocation: api.AllocationUser},
+		},
+	}
+	budget := api.Budget{Limit: 1000, RenewalType: api.RenewalDrain}
+	s, kv := rebuildFixture(t, budget, []api.BudgetPolicyResource{userPolicy}, 0, 0)
+	s.rates["rate-1"] = &api.RateResource{Spec: api.Rate{Name: "rate-1", Items: []api.RateItem{{
+		Resource: map[string]string{},
+		Costs:    map[string]int64{"input_tokens": 1},
+	}}}}
+	s.targets = []store.ChargeTarget{
+		{Identity: api.Identity{User: "alice", Groups: []string{"eng"}, Tenant: tenantID}, Resource: map[string]string{"model": "m1"}},
+		{Identity: api.Identity{User: "bob", Groups: []string{"eng"}, Tenant: tenantID}, Resource: map[string]string{"model": "m1"}},
+	}
+	s.sumBudgetChargesForUser = func(user string, from, to time.Time) int64 {
+		switch user {
+		case "alice":
+			return 900 // almost exhausted
+		case "bob":
+			return 100 // plenty left
+		}
+		return 0
+	}
+
+	if err := Rebuild(context.Background(), s, kv, *s.budget); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	aliceBalKey := admission.BuildUserBalanceKey(tenantID, "budget-1", "alice")
+	bobBalKey := admission.BuildUserBalanceKey(tenantID, "budget-1", "bob")
+
+	if got := kv.data[aliceBalKey]; got != "100" {
+		t.Errorf("alice per-user balance = %q, want 100 (1000 - 900)", got)
+	}
+	if got := kv.data[bobBalKey]; got != "900" {
+		t.Errorf("bob per-user balance = %q, want 900 (1000 - 100)", got)
+	}
+
+	// Flags: alice and bob get independent user-scoped admission keys.
+	resource := map[string]string{"model": "m1"}
+	aliceFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: "alice"}, resource, "")
+	bobFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: "bob"}, resource, "")
+
+	if got := kv.data[aliceFlagKey]; got != string(admission.StateAllow) {
+		t.Errorf("alice flag = %q, want allow (balance 100 > 0)", got)
+	}
+	if got := kv.data[bobFlagKey]; got != string(admission.StateAllow) {
+		t.Errorf("bob flag = %q, want allow (balance 900 > 0)", got)
+	}
+
+	// No group-level flag should be written.
+	groupFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindGroup, Name: "eng"}, resource, "")
+	if _, exists := kv.data[groupFlagKey]; exists {
+		t.Error("group flag must not be written for user-allocation policy")
 	}
 }

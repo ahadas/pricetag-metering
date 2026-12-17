@@ -13,18 +13,17 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # The gateway namespace. Every tenant gets its own Gateway and its own
-    # Praxis deployment, but both land in the namespace the AITenant publishes
-    # in status.gatewayRef — controller-configured, openshift-ingress by
-    # default. Selecting by namespace plus pod label therefore covers all
-    # tenants without enumerating gateway names, which would go stale as
-    # tenants are added.
+    # The gateway namespace. Every tenant gets its own Gateway, and all of
+    # them land in the namespace the AITenant publishes in status.gatewayRef —
+    # controller-configured, openshift-ingress by default. Selecting by
+    # namespace plus pod label therefore covers all tenants without
+    # enumerating gateway names, which would go stale as tenants are added.
     #
     # Two callers live there:
     #   - the gateway data plane, which serves the management and /my APIs
-    #   - the Praxis pod, which runs the OTEL Collector and POSTs the
-    #     CloudEvent ingest (ODH-ADR-0001). Ingest does not traverse the
-    #     gateway, so a gateway-only allowlist would silently stop metering.
+    #   - the usage collector, which posts the CloudEvent ingest directly
+    #     rather than through the gateway, so a gateway-only allowlist would
+    #     silently stop metering.
     - from:
         - namespaceSelector:
             matchLabels:

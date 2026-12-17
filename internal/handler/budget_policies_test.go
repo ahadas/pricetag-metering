@@ -446,7 +446,7 @@ func TestUpdatePolicySharedToUserDropsGroupKeys(t *testing.T) {
 	userKey := admission.BuildAdmissionKey("acme-corp", api.Subject{Kind: api.SubjectKindUser, Name: "alice"}, resource, "")
 	kv := &budgetKV{keys: map[string]string{
 		groupKey: "deny",
-		admission.BuildBalanceKey("acme-corp", "b1"):            "100",
+		admission.BuildBalanceKey("acme-corp", "b1"):              "100",
 		admission.BuildUserBalanceKey("acme-corp", "b1", "alice"): "100",
 	}}
 	ps := &policyStore{

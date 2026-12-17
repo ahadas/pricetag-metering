@@ -472,7 +472,7 @@ func TestRecomputeFlags_RateMismatchLeavesFlagUntouched(t *testing.T) {
 
 // --- Reconcile / rebuild ---
 
-// rebuildFixture builds a Renewer around a budget anchored 130s in the past
+// rebuildFixture builds a Sweeper around a budget anchored 130s in the past
 // with a PT120S period, so the completed window is [anchor, anchor+120s)
 // and the current period started 10s ago. The fake ledger returns
 // prevSpent for the completed window and currentSpent for the current one.

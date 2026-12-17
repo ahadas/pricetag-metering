@@ -39,10 +39,10 @@ func main() {
 	// The renewal sweep runs in every pod. The claim of a due budget is a
 	// row lock in Postgres, so multiple pods pick disjoint budgets and no
 	// leader election is needed.
-	renewer := balance.New(store, redis, cfg.Renewal)
+	sweeper := balance.New(store, redis, cfg)
 	go func() {
-		if err := renewer.Run(context.Background()); err != nil {
-			log.Printf("renewal sweep stopped: %v", err)
+		if err := sweeper.Run(context.Background()); err != nil {
+			log.Printf("sweep stopped: %v", err)
 		}
 	}()
 
@@ -55,7 +55,7 @@ func main() {
 	}
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
-	srv := server.New(cfg, store, redis, renewer)
+	srv := server.New(cfg, store, redis, sweeper)
 
 	log.Printf("MeteringService starting on %s", addr)
 	if err := srv.Run(addr); err != nil {

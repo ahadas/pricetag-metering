@@ -7,7 +7,11 @@ redis:
   url: redis://localhost:6379/0
 renewal:
   interval: 15s
-  reconcileInterval: 10s
+  batchSize: 100
+# Reconcile is the self-heal pass, separate from renewal since #199. The e2e
+# reconcile test waits for a pass, so keep this under a minute.
+reconcile:
+  interval: 10s
   batchSize: 100
 # The catalog file the e2e catalog tests assert against.
 catalog:

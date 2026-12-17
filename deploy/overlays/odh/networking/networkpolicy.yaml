@@ -13,17 +13,47 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Deliberately port-scoped, not peer-scoped. Port 8080 serves /health for
-    # the kubelet probes, /metrics for scraping, and the API for in-cluster
-    # clients whose manifests this repository does not own (the OTEL Collector
-    # and the MaaS clients). The kubelet is not a namespaced peer, so a
-    # namespace allowlist here would break liveness/readiness on CNIs that
-    # enforce node-to-pod traffic. Every other port stays closed.
-    #
-    # This bounds the service to the cluster network. It does not bind a
-    # caller to a tenant: any pod that can reach 8080 can still set another
-    # tenant's X-Tenant header. Tenant binding needs authentication at the
-    # service, which does not exist yet (RHAI-148414).
-    - ports:
+    # Tenant gateways. The Praxis pod runs Praxis *and* the OTEL Collector
+    # (ODH-ADR-0001), so this one peer covers both callers: the management and
+    # /my APIs, and the CloudEvent ingest the collector POSTs. Namespaces are
+    # labelled by maas-controller.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              maas.opendatahub.io/managed-by-aitenant: "true"
+      ports:
         - protocol: TCP
           port: 8080
+
+    # Prometheus. /metrics shares the API port, so a scrape is indistinguishable
+    # from an API call at the network layer — the label is what makes this a
+    # scrape allowlist rather than a general one.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-monitoring
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-user-workload-monitoring
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opendatahub
+      ports:
+        - protocol: TCP
+          port: 8080
+
+    # Kubelet probes reach /health from the node, not from a namespace, so the
+    # peers above do not cover them. On a CNI that applies policy to node→pod
+    # traffic (OVN-Kubernetes does), liveness and readiness fail unless the
+    # node range is allowed as well. Uncomment and set the cluster's node
+    # subnet — it is cluster-specific by nature and cannot be assumed here:
+    #
+    # - from:
+    #     - ipBlock:
+    #         cidr: <node-subnet-cidr>
+    #   ports:
+    #     - protocol: TCP
+    #       port: 8080
+    #
+    # The alternative is to serve /health and /metrics on their own port,
+    # leaving 8080 strictly peer-scoped.

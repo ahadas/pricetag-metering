@@ -157,8 +157,16 @@ is the source of truth for how the service is deployed; the operator does not
 carry a second copy.
 
 The ODH overlay adds the two cluster-integration resources that do not belong
-in a portable base: a NetworkPolicy that closes every port but 8080, and a
-ServiceMonitor carrying the `monitoring.opendatahub.io/scrape` label.
+in a portable base: a NetworkPolicy, and a ServiceMonitor carrying the
+`monitoring.opendatahub.io/scrape` label.
+
+The policy allows TCP 8080 from tenant gateways — labelled
+`maas.opendatahub.io/managed-by-aitenant: "true"`, which covers both the API
+calls and the CloudEvent ingest, since the Praxis pod also runs the OTEL
+Collector — and from the monitoring namespaces for scraping. Kubelet probes
+reach `/health` from the node rather than a namespace, so on a CNI that
+applies policy to node→pod traffic the node subnet must be allowed too; the
+policy carries the commented rule and the reason.
 
 Rendering locally:
 

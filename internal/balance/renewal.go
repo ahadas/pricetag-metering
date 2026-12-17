@@ -221,25 +221,38 @@ func (r *Renewer) reconcileLogged(ctx context.Context) {
 // reconcile interval.
 func (r *Renewer) Reconcile(ctx context.Context) (int, error) {
 	reconciled := 0
+	var staleCandidates []store.ChargeTarget
 	for offset := 0; ; offset += r.batchSize {
 		listing, err := r.store.ListAllBudgets(ctx, store.Pagination{Limit: r.batchSize, Offset: offset})
 		if err != nil {
 			return reconciled, fmt.Errorf("list budgets: %w", err)
 		}
 		for _, budget := range listing.Items {
-			if err := r.reconcileBudget(ctx, budget); err != nil {
+			stale, err := r.reconcileBudget(ctx, budget)
+			if err != nil {
 				return reconciled, fmt.Errorf("budget %s: %w", budget.Metadata.ID, err)
 			}
+			staleCandidates = append(staleCandidates, stale...)
 			reconciled++
 		}
 		if offset+len(listing.Items) >= int(listing.Total) {
-			return reconciled, nil
+			break
 		}
 	}
+	if len(staleCandidates) > 0 {
+		if err := cleanupOrphanedAdmissionKeys(ctx, r.store, r.kv, staleCandidates); err != nil {
+			return reconciled, fmt.Errorf("cleanup orphaned admission keys: %w", err)
+		}
+	}
+	return reconciled, nil
 }
 
-func (r *Renewer) reconcileBudget(ctx context.Context, budget api.BudgetResource) error {
-	return Rebuild(ctx, r.store, r.kv, budget)
+func (r *Renewer) reconcileBudget(ctx context.Context, budget api.BudgetResource) ([]store.ChargeTarget, error) {
+	stale, err := Rebuild(ctx, r.store, r.kv, budget)
+	if err != nil {
+		return nil, err
+	}
+	return stale, nil
 }
 
 // Rebuild re-derives a budget's derived state — the balance counter and
@@ -250,18 +263,28 @@ func (r *Renewer) reconcileBudget(ctx context.Context, budget api.BudgetResource
 // produce the same value and cannot fight each other.
 //
 // When any policy referencing the budget has user allocation, Rebuild also
-// writes per-user balance keys for every user who has ever been charged.
-func Rebuild(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) error {
+// writes per-user balance keys for every user who has been charged in the
+// current period. It returns the stale user charge targets (users with
+// previous-period but no current-period charges) so the caller can
+// aggregate them for cross-budget admission key cleanup.
+func Rebuild(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) ([]store.ChargeTarget, error) {
 	if _, err := RebuildBalance(ctx, s, kv, budget); err != nil {
-		return err
+		return nil, err
 	}
 	if err := rebuildUserBalances(ctx, s, kv, budget); err != nil {
-		return err
+		return nil, err
+	}
+	stale, err := staleUserTargets(ctx, s, budget)
+	if err != nil {
+		return nil, err
+	}
+	if err := deleteStaleUserBalanceKeysFrom(ctx, s, kv, budget, stale); err != nil {
+		return nil, err
 	}
 	if err := recomputeFlags(ctx, s, kv, budget.Metadata.TenantID, budget.Metadata.ID); err != nil {
-		return err
+		return nil, err
 	}
-	return deleteStaleUserKeys(ctx, s, kv, budget)
+	return stale, nil
 }
 
 // RebuildBalance derives a budget's current balance from the ledger and writes
@@ -432,14 +455,15 @@ func rebuildUserBalances(ctx context.Context, s store.Store, kv store.KeyStore, 
 	return nil
 }
 
-// deleteStaleUserKeys removes per-user balance and admission keys for users
-// who had charges in previous periods but not in the current one. Must run
-// after recomputeFlags so the cleanup is not undone by the flag rewrite.
-func deleteStaleUserKeys(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) error {
+// staleUserTargets returns charge targets for users who had charges against
+// the budget in previous periods but not the current one, for budgets with
+// at least one user-allocation policy. Returns nil when no user-allocation
+// policy applies or when every charged user is active in the current period.
+func staleUserTargets(ctx context.Context, s store.Store, budget api.BudgetResource) ([]store.ChargeTarget, error) {
 	tenantID := budget.Metadata.TenantID
 	policies, err := s.FindPoliciesForBudget(ctx, tenantID, budget.Metadata.ID)
 	if err != nil {
-		return fmt.Errorf("find policies: %w", err)
+		return nil, fmt.Errorf("find policies: %w", err)
 	}
 	hasUserAlloc := false
 	for _, p := range policies {
@@ -449,22 +473,22 @@ func deleteStaleUserKeys(ctx context.Context, s store.Store, kv store.KeyStore, 
 		}
 	}
 	if !hasUserAlloc {
-		return nil
+		return nil, nil
 	}
 
 	now := time.Now().UTC()
 	d, parseErr := period.Parse(budget.Spec.PeriodDuration)
 	if parseErr != nil {
-		return fmt.Errorf("parse period duration %q: %w", budget.Spec.PeriodDuration, parseErr)
+		return nil, fmt.Errorf("parse period duration %q: %w", budget.Spec.PeriodDuration, parseErr)
 	}
 	window, parseErr := period.WindowAt(budget.Spec.PeriodStart, d, now)
 	if parseErr != nil {
-		return parseErr
+		return nil, parseErr
 	}
 
 	currentTargets, err := s.ListChargeTargetsInWindow(ctx, tenantID, budget.Metadata.ID, window.CurrentStart, now)
 	if err != nil {
-		return fmt.Errorf("list current-period charge targets: %w", err)
+		return nil, fmt.Errorf("list current-period charge targets: %w", err)
 	}
 	activeUsers := make(map[string]bool)
 	for _, t := range currentTargets {
@@ -475,24 +499,69 @@ func deleteStaleUserKeys(ctx context.Context, s store.Store, kv store.KeyStore, 
 
 	allTargets, err := s.ListChargeTargets(ctx, tenantID, budget.Metadata.ID)
 	if err != nil {
-		return fmt.Errorf("list all charge targets: %w", err)
+		return nil, fmt.Errorf("list all charge targets: %w", err)
 	}
+	var stale []store.ChargeTarget
 	for _, t := range allTargets {
-		user := t.Identity.User
-		if user == "" || activeUsers[user] {
+		if t.Identity.User == "" || activeUsers[t.Identity.User] {
 			continue
 		}
+		stale = append(stale, t)
+	}
+	return stale, nil
+}
+
+func deleteStaleUserBalanceKeys(ctx context.Context, s store.Store, kv store.KeyStore, budget api.BudgetResource) error {
+	stale, err := staleUserTargets(ctx, s, budget)
+	if err != nil {
+		return err
+	}
+	return deleteStaleUserBalanceKeysFrom(ctx, s, kv, budget, stale)
+}
+
+func deleteStaleUserBalanceKeysFrom(ctx context.Context, _ store.Store, kv store.KeyStore, budget api.BudgetResource, stale []store.ChargeTarget) error {
+	tenantID := budget.Metadata.TenantID
+	seen := make(map[string]bool)
+	for _, t := range stale {
+		user := t.Identity.User
+		if seen[user] {
+			continue
+		}
+		seen[user] = true
 		balanceKey := admission.BuildUserBalanceKey(tenantID, budget.Metadata.ID, user)
 		if err := kv.DeleteKey(ctx, tenantID, balanceKey); err != nil {
 			return fmt.Errorf("delete stale user balance key for %s: %w", user, err)
 		}
-		for _, p := range policies {
-			if p.Spec.EffectiveAllocation() != api.AllocationUser {
-				continue
-			}
-			admitKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: user}, t.Resource, t.Identity.Organization)
-			if err := kv.DeleteKey(ctx, tenantID, admitKey); err != nil {
-				return fmt.Errorf("delete stale user admission key for %s: %w", user, err)
+	}
+	return nil
+}
+
+// cleanupOrphanedAdmissionKeys deletes user admission keys that no policy
+// writes to. It resolves the admission flags for each candidate across all
+// policies; a key that no policy produces is orphaned and safe to delete.
+// Runs once after all budgets have been reconciled so the resolution reflects
+// the full cross-budget state.
+func cleanupOrphanedAdmissionKeys(ctx context.Context, s store.Store, kv store.KeyStore, candidates []store.ChargeTarget) error {
+	seen := make(map[string]bool)
+	for _, t := range candidates {
+		user := t.Identity.User
+		if user == "" {
+			continue
+		}
+		tenantID := t.Identity.Tenant
+		key := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: user}, t.Resource, t.Identity.Organization)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+
+		states, err := resolveFlagStates(ctx, s, kv, tenantID, t.Identity, t.Resource)
+		if err != nil {
+			return fmt.Errorf("resolve flags for user %s: %w", user, err)
+		}
+		if _, kept := states[key]; !kept {
+			if err := kv.DeleteKey(ctx, tenantID, key); err != nil {
+				return fmt.Errorf("delete orphaned admission key for %s: %w", user, err)
 			}
 		}
 	}
@@ -539,11 +608,12 @@ func (r *Renewer) renew(ctx context.Context, rn *store.BudgetRenewal) error {
 		return fmt.Errorf("rebuild user balances for budget %s: %w", budget.Metadata.ID, err)
 	}
 
+	if err := deleteStaleUserBalanceKeys(ctx, r.store, r.kv, budget); err != nil {
+		return fmt.Errorf("delete stale user balance keys for budget %s: %w", budget.Metadata.ID, err)
+	}
+
 	// Lift the flags the old balance had driven to deny/over — without
 	// this, a renewed budget keeps denying its identities until their next
 	// event, and a hard-denied identity produces no events at all.
-	if err := recomputeFlags(ctx, r.store, r.kv, tenantID, budget.Metadata.ID); err != nil {
-		return err
-	}
-	return deleteStaleUserKeys(ctx, r.store, r.kv, budget)
+	return recomputeFlags(ctx, r.store, r.kv, tenantID, budget.Metadata.ID)
 }

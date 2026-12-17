@@ -88,7 +88,8 @@ func (h *BudgetsHandler) Update(c *gin.Context) {
 			// create callback: the Redis writes precede the commit, so a
 			// crash rolls the claim back rather than leaving the new
 			// balance behind an uncommitted spec.
-			return balance.Rebuild(c.Request.Context(), h.store, h.kvStore, *res)
+			_, err := balance.Rebuild(c.Request.Context(), h.store, h.kvStore, *res)
+				return err
 		})
 	if err != nil {
 		respondStoreError(c, err, api.ErrCannotUpdateBudget, "budget not found", "failed to update budget")

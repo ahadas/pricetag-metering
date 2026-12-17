@@ -238,6 +238,21 @@ func (f *fakeRenewalStore) ListChargeTargetsInWindow(_ context.Context, _, _ str
 	return f.targets, nil
 }
 
+// multiBudgetStore wraps a fakeRenewalStore to support GetBudget for
+// multiple budget IDs — needed by tests where resolveFlagStates must look
+// up budgets from more than one policy.
+type multiBudgetStore struct {
+	*fakeRenewalStore
+	budgets map[string]*api.BudgetResource
+}
+
+func (m *multiBudgetStore) GetBudget(_ context.Context, _, id string) (*api.BudgetResource, store.StoreError) {
+	if b, ok := m.budgets[id]; ok {
+		return b, nil
+	}
+	return nil, store.NewErrNotFound("not found")
+}
+
 const tenantID = "acme-corp"
 
 func recomputeFixture(t *testing.T, balances map[string]int64, policies []api.BudgetPolicyResource) (*fakeRenewalStore, *fakeKeyStore) {
@@ -749,7 +764,7 @@ func TestRebuild_UserAllocationWritesPerUserBalances(t *testing.T) {
 		return 0
 	}
 
-	if err := Rebuild(context.Background(), s, kv, *s.budget); err != nil {
+	if _, err := Rebuild(context.Background(), s, kv, *s.budget); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -783,8 +798,10 @@ func TestRebuild_UserAllocationWritesPerUserBalances(t *testing.T) {
 }
 
 // Rebuild scopes per-user balance rebuilds to the current billing period and
-// deletes stale keys for users who only had charges in previous periods.
-func TestRebuild_UserAllocationDeletesStaleUserKeys(t *testing.T) {
+// deletes stale balance keys (budget-scoped) for users who only had charges
+// in previous periods. Admission key cleanup is cross-budget and belongs to
+// the reconcile post-pass, not Rebuild.
+func TestRebuild_UserAllocationDeletesStaleBalanceKeysOnly(t *testing.T) {
 	userPolicy := api.BudgetPolicyResource{
 		Metadata: api.Metadata{ID: "p1", TenantID: tenantID},
 		Spec: api.BudgetPolicy{
@@ -830,7 +847,7 @@ func TestRebuild_UserAllocationDeletesStaleUserKeys(t *testing.T) {
 	kv.data[bobFlagKey] = string(admission.StateAllow)
 	kv.data[carolFlagKey] = string(admission.StateDeny)
 
-	if err := Rebuild(context.Background(), s, kv, *s.budget); err != nil {
+	if _, err := Rebuild(context.Background(), s, kv, *s.budget); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -840,27 +857,114 @@ func TestRebuild_UserAllocationDeletesStaleUserKeys(t *testing.T) {
 		t.Errorf("alice per-user balance = %q, want 800", got)
 	}
 
-	// Bob and carol's balance keys were deleted.
-	if _, exists := kv.data[bobBalKey]; exists {
-		t.Error("bob's stale balance key should have been deleted")
-	}
-	if _, exists := kv.data[carolBalKey]; exists {
-		t.Error("carol's stale balance key should have been deleted")
-	}
-
-	// Bob and carol's admission keys were deleted.
-	if _, exists := kv.data[bobFlagKey]; exists {
-		t.Error("bob's stale admission key should have been deleted")
-	}
-	if _, exists := kv.data[carolFlagKey]; exists {
-		t.Error("carol's stale admission key should have been deleted")
-	}
-
-	// Verify deletions were tracked.
+	// Bob and carol's balance keys were deleted (budget-scoped, safe per-budget).
 	if !kv.deleted[bobBalKey] {
 		t.Error("expected bob's balance key deletion to be recorded")
 	}
-	if !kv.deleted[carolFlagKey] {
-		t.Error("expected carol's admission key deletion to be recorded")
+	if !kv.deleted[carolBalKey] {
+		t.Error("expected carol's balance key deletion to be recorded")
+	}
+
+	// Admission keys are NOT deleted by Rebuild — they are cross-budget and
+	// belong to the reconcile post-pass (cleanupOrphanedAdmissionKeys).
+	if kv.deleted[bobFlagKey] {
+		t.Error("Rebuild must not delete admission keys — that is the reconcile post-pass's job")
+	}
+	if kv.deleted[carolFlagKey] {
+		t.Error("Rebuild must not delete admission keys — that is the reconcile post-pass's job")
+	}
+}
+
+// cleanupOrphanedAdmissionKeys preserves a deny driven by a different active
+// budget. This is the scenario the reviewer flagged: two user-allocation
+// budgets for the same group and resource; Alice is stale in budget A but
+// actively denied by budget B. Per-budget cleanup must not remove budget B's
+// deny. The cross-budget resolution inside cleanupOrphanedAdmissionKeys
+// correctly keeps the key.
+func TestCleanupOrphanedAdmissionKeys_PreservesDenyFromActiveBudget(t *testing.T) {
+	resource := map[string]string{"model": "m1"}
+
+	policyA := api.BudgetPolicyResource{
+		Metadata: api.Metadata{ID: "pA", TenantID: tenantID},
+		Spec: api.BudgetPolicy{
+			BudgetRef: "budget-A", RateRef: "rate-1",
+			Subjects: []api.Subject{{Kind: api.SubjectKindGroup, Name: "eng"}},
+			Options:  &api.PolicyOptions{Allocation: api.AllocationUser},
+		},
+	}
+	policyB := api.BudgetPolicyResource{
+		Metadata: api.Metadata{ID: "pB", TenantID: tenantID},
+		Spec: api.BudgetPolicy{
+			BudgetRef: "budget-B", RateRef: "rate-1",
+			Subjects: []api.Subject{{Kind: api.SubjectKindGroup, Name: "eng"}},
+			Options:  &api.PolicyOptions{Allocation: api.AllocationUser},
+		},
+	}
+
+	s, kv := recomputeFixture(t, map[string]int64{}, []api.BudgetPolicyResource{policyA, policyB})
+	s.budgetPolicies = []api.BudgetPolicyResource{policyA, policyB}
+
+	// Alice's per-user balance: healthy in A, exhausted in B.
+	kv.data[admission.BuildUserBalanceKey(tenantID, "budget-A", "alice")] = "100"
+	kv.data[admission.BuildUserBalanceKey(tenantID, "budget-B", "alice")] = "-1"
+
+	// Budget B exists so resolveFlagStates can look it up.
+	budgetB := &api.BudgetResource{
+		Metadata: api.Metadata{ID: "budget-B", TenantID: tenantID},
+		Spec:     api.Budget{Limit: 1000},
+	}
+	// Override GetBudget to return both budgets.
+	origBudget := s.budget
+	s.budget = origBudget // budget-1 from fixture — but we need budget-B
+	// Use a custom store that knows about budget-B.
+	multiStore := &multiBudgetStore{
+		fakeRenewalStore: s,
+		budgets: map[string]*api.BudgetResource{
+			"budget-A": {Metadata: api.Metadata{ID: "budget-A", TenantID: tenantID}, Spec: api.Budget{Limit: 1000}},
+			"budget-B": budgetB,
+		},
+	}
+
+	aliceFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: "alice"}, resource, "")
+	kv.data[aliceFlagKey] = string(admission.StateDeny)
+
+	// Alice is stale in budget A — this is a candidate for cleanup.
+	candidates := []store.ChargeTarget{
+		{Identity: api.Identity{User: "alice", Groups: []string{"eng"}, Tenant: tenantID}, Resource: resource},
+	}
+
+	if err := cleanupOrphanedAdmissionKeys(context.Background(), multiStore, kv, candidates); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	// Alice's admission key must NOT be deleted — budget B still denies her.
+	if kv.deleted[aliceFlagKey] {
+		t.Fatal("cleanupOrphanedAdmissionKeys deleted Alice's admission key, but budget B still denies her")
+	}
+	if got := kv.data[aliceFlagKey]; got != string(admission.StateDeny) {
+		t.Errorf("alice flag = %q, want deny (budget B exhausted)", got)
+	}
+}
+
+// cleanupOrphanedAdmissionKeys deletes keys when no policy writes to them.
+func TestCleanupOrphanedAdmissionKeys_DeletesTrulyOrphanedKey(t *testing.T) {
+	resource := map[string]string{"model": "m1"}
+
+	// No policies match — the user left the group and the policy was updated.
+	s, kv := recomputeFixture(t, map[string]int64{}, nil)
+
+	aliceFlagKey := admission.BuildAdmissionKey(tenantID, api.Subject{Kind: api.SubjectKindUser, Name: "alice"}, resource, "")
+	kv.data[aliceFlagKey] = string(admission.StateDeny)
+
+	candidates := []store.ChargeTarget{
+		{Identity: api.Identity{User: "alice", Groups: []string{"eng"}, Tenant: tenantID}, Resource: resource},
+	}
+
+	if err := cleanupOrphanedAdmissionKeys(context.Background(), s, kv, candidates); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !kv.deleted[aliceFlagKey] {
+		t.Fatal("orphaned admission key should have been deleted")
 	}
 }

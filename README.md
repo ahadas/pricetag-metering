@@ -160,13 +160,16 @@ The ODH overlay adds the two cluster-integration resources that do not belong
 in a portable base: a NetworkPolicy, and a ServiceMonitor carrying the
 `monitoring.opendatahub.io/scrape` label.
 
-The policy allows TCP 8080 from tenant gateways — labelled
-`maas.opendatahub.io/managed-by-aitenant: "true"`, which covers both the API
-calls and the CloudEvent ingest, since the Praxis pod also runs the OTEL
-Collector — and from the monitoring namespaces for scraping. Kubelet probes
-reach `/health` from the node rather than a namespace, so on a CNI that
-applies policy to node→pod traffic the node subnet must be allowed too; the
-policy carries the commented rule and the reason.
+The policy allows TCP 8080 from the gateway namespace — every tenant's
+Gateway and its Praxis deployment land there, so one namespace-scoped rule
+covers all tenants without listing gateway names — and from the monitoring
+namespaces for scraping. It covers both the API calls and the CloudEvent
+ingest, because the Praxis pod also runs the OTEL Collector and posts usage
+directly rather than through the gateway.
+
+Kubelet probes reach `/health` from the node rather than a namespace, so on a
+CNI that applies policy to node→pod traffic the node subnet must be allowed
+too; the policy carries the commented rule and the reason.
 
 Rendering locally:
 

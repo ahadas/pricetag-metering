@@ -13,21 +13,38 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Tenant gateways. The Praxis pod runs Praxis *and* the OTEL Collector
-    # (ODH-ADR-0001), so this one peer covers both callers: the management and
-    # /my APIs, and the CloudEvent ingest the collector POSTs. Namespaces are
-    # labelled by maas-controller.
+    # The gateway namespace. Every tenant gets its own Gateway and its own
+    # Praxis deployment, but both land in the namespace the AITenant publishes
+    # in status.gatewayRef — controller-configured, openshift-ingress by
+    # default. Selecting by namespace plus pod label therefore covers all
+    # tenants without enumerating gateway names, which would go stale as
+    # tenants are added.
+    #
+    # Two callers live there:
+    #   - the gateway data plane, which serves the management and /my APIs
+    #   - the Praxis pod, which runs the OTEL Collector and POSTs the
+    #     CloudEvent ingest (ODH-ADR-0001). Ingest does not traverse the
+    #     gateway, so a gateway-only allowlist would silently stop metering.
     - from:
         - namespaceSelector:
             matchLabels:
-              maas.opendatahub.io/managed-by-aitenant: "true"
+              kubernetes.io/metadata.name: openshift-ingress
+          podSelector:
+            matchLabels:
+              gateway.istio.io/managed: istio.io-gateway-controller
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+          podSelector:
+            matchLabels:
+              app: payload-processing
       ports:
         - protocol: TCP
           port: 8080
 
-    # Prometheus. /metrics shares the API port, so a scrape is indistinguishable
-    # from an API call at the network layer — the label is what makes this a
-    # scrape allowlist rather than a general one.
+    # Prometheus. /metrics shares the API port, so at the network layer a
+    # scrape is indistinguishable from an API call; the namespace is what makes
+    # this a scrape allowlist.
     - from:
         - namespaceSelector:
             matchLabels:
@@ -45,8 +62,8 @@ spec:
     # Kubelet probes reach /health from the node, not from a namespace, so the
     # peers above do not cover them. On a CNI that applies policy to node→pod
     # traffic (OVN-Kubernetes does), liveness and readiness fail unless the
-    # node range is allowed as well. Uncomment and set the cluster's node
-    # subnet — it is cluster-specific by nature and cannot be assumed here:
+    # node range is allowed too. Uncomment and set the cluster's node subnet —
+    # it is cluster-specific and cannot be assumed here:
     #
     # - from:
     #     - ipBlock:

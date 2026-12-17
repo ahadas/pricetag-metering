@@ -39,7 +39,7 @@ test-e2e:
 # Render the workload manifests the way a deployer consumes them. CI runs the
 # same build, so a broken reference fails a PR instead of a rollout.
 manifests:
-	kustomize build deploy/base > /dev/null
+	kustomize build deploy/overlays/odh > /dev/null
 
 # Run the service locally against .local/config.yaml
 run:

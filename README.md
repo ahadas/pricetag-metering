@@ -141,31 +141,30 @@ make test-e2e   # e2e tests (requires the service, PostgreSQL, and Redis to be u
 
 ## Deployment
 
-`deploy/base/` holds the service's own workload manifests — ServiceAccount,
-Deployment, Service, ConfigMap — laid out the way `praxis-extproc` is, so a
-controller can vendor and render them:
+`deploy/` holds the service's own manifests, laid out the way `praxis-extproc`
+is so a controller can vendor and render them:
 
 ```
-deploy/base/
-  instance/    ServiceAccount, Deployment, Service
-  config/      ConfigMap
+deploy/
+  base/                 ServiceAccount, Deployment, Service, ConfigMap
+  overlays/odh/         the deployable entrypoint: base + networking + monitoring
 ```
 
 They carry no namespace and a placeholder image (`metering-service:dev`): the
-deploying controller vendors this tree at a pinned commit, supplies the
+AI Gateway Operator vendors this tree at a pinned commit, supplies the
 namespace, substitutes the image, and reconciles the objects. This repository
-is the source of truth for the workload; the controller does not carry a
-second copy.
+is the source of truth for how the service is deployed; the operator does not
+carry a second copy.
+
+The ODH overlay adds the two cluster-integration resources that do not belong
+in a portable base: a NetworkPolicy that closes every port but 8080, and a
+ServiceMonitor carrying the `monitoring.opendatahub.io/scrape` label.
 
 Rendering locally:
 
 ```bash
-kustomize build deploy/base
+kustomize build deploy/overlays/odh
 ```
-
-Nothing distribution-specific lives here. The ODH overlay — NetworkPolicy,
-ServiceMonitor, and the namespace/image substitutions — lives in the
-`opendatahub-io` fork, which composes this base.
 
 Credentials come from the `metering-db-config` and `metering-redis-config`
 Secrets, mounted alongside the ConfigMap into `/etc/metering` and merged by

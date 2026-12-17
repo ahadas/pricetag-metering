@@ -137,6 +137,14 @@ func (f *fakeKeyStore) SetKey(_ context.Context, _, key, value string) store.Sto
 	return nil
 }
 
+func (f *fakeKeyStore) SetKeyNX(_ context.Context, _, key, value string) (bool, store.StoreError) {
+	if _, exists := f.data[key]; exists {
+		return false, nil
+	}
+	f.data[key] = value
+	return true, nil
+}
+
 func (f *fakeKeyStore) GetKey(_ context.Context, _, key string) (string, store.StoreError) {
 	if v, ok := f.data[key]; ok {
 		return v, nil

@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/opendatahub-io/ai-metering-service/internal/admission"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
+	"github.com/opendatahub-io/ai-metering-service/internal/config"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
 )
 
@@ -95,7 +96,7 @@ func submitPolicy(t *testing.T, ps *policyStore, method, path string, policy api
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	h := NewBudgetPoliciesHandler(ps, nil)
+	h := NewBudgetPoliciesHandler(ps, nil, &config.Config{})
 	router.POST("/policies", RequireTenant(), h.Create)
 	router.PUT("/policies/:id", RequireTenant(), h.Update)
 
@@ -205,7 +206,7 @@ func TestUpdatePolicyExcludesSelf(t *testing.T) {
 func policyDeleteRouter(ps *policyStore, kv store.KeyStore) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	h := NewBudgetPoliciesHandler(ps, kv)
+	h := NewBudgetPoliciesHandler(ps, kv, &config.Config{})
 	router.DELETE("/policies/:id", RequireTenant(), h.Delete)
 	return router
 }
@@ -248,7 +249,7 @@ func TestUpdatePolicyBudgetRefChangeRecomputesFlags(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	h := NewBudgetPoliciesHandler(ps, kv)
+	h := NewBudgetPoliciesHandler(ps, kv, &config.Config{})
 	router.PUT("/policies/:id", RequireTenant(), h.Update)
 	body, err := json.Marshal(api.BudgetPolicy{BudgetRef: "b2", RateRef: "r1", Subjects: []api.Subject{subject}})
 	if err != nil {
@@ -341,7 +342,7 @@ func TestBudgetPolicyGet_MapsStoreErrors(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gin.SetMode(gin.TestMode)
 			router := gin.New()
-			router.GET("/policies/:id", RequireTenant(), NewBudgetPoliciesHandler(&policyStore{getPolicyErr: tc.err}, nil).Get)
+			router.GET("/policies/:id", RequireTenant(), NewBudgetPoliciesHandler(&policyStore{getPolicyErr: tc.err}, nil, &config.Config{}).Get)
 			req := httptest.NewRequest(http.MethodGet, "/policies/p1", nil)
 			req.Header.Set("X-Tenant", "acme-corp")
 			rec := httptest.NewRecorder()

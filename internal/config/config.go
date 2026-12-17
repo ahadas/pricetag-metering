@@ -36,6 +36,10 @@ type Config struct {
 	// /my/utilization scoping. Defaults to X-MaaS-Organization-ID, the
 	// MaaS forwarded-identity convention.
 	OrganizationHeader string `yaml:"organizationHeader"`
+	// CollectUserIdentity controls whether user identity is recorded in
+	// usage events. When false, per-user budget allocation is rejected at
+	// policy creation time. Defaults to true.
+	CollectUserIdentity *bool `yaml:"collectUserIdentity"`
 }
 
 type CatalogConfig struct {
@@ -74,6 +78,10 @@ type RenewalConfig struct {
 	// BatchSize caps the budgets processed per sweep or reconcile pass;
 	// the next pass picks up whatever is left.
 	BatchSize int `yaml:"batchSize"`
+}
+
+func (c *Config) IsCollectUserIdentity() bool {
+	return c.CollectUserIdentity == nil || *c.CollectUserIdentity
 }
 
 func Load(dir string) (*Config, error) {

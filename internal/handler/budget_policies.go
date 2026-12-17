@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
 	"github.com/opendatahub-io/ai-metering-service/internal/balance"
+	"github.com/opendatahub-io/ai-metering-service/internal/config"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
 	"github.com/opendatahub-io/ai-metering-service/internal/utils"
 )
@@ -15,10 +16,11 @@ import (
 type BudgetPoliciesHandler struct {
 	store   store.Store
 	kvStore store.KeyStore
+	cfg     *config.Config
 }
 
-func NewBudgetPoliciesHandler(s store.Store, kv store.KeyStore) *BudgetPoliciesHandler {
-	return &BudgetPoliciesHandler{store: s, kvStore: kv}
+func NewBudgetPoliciesHandler(s store.Store, kv store.KeyStore, cfg *config.Config) *BudgetPoliciesHandler {
+	return &BudgetPoliciesHandler{store: s, kvStore: kv, cfg: cfg}
 }
 
 func (h *BudgetPoliciesHandler) List(c *gin.Context) {
@@ -137,6 +139,10 @@ func (h *BudgetPoliciesHandler) validate(ctx context.Context, tenantID, selfID s
 		default:
 			return api.NewError(api.ErrInvalidBudgetPolicy,
 				fmt.Sprintf("allocation %q is not supported; must be one of shared, user", policy.Options.Allocation))
+		}
+		if policy.Options.Allocation == api.AllocationUser && !h.cfg.IsCollectUserIdentity() {
+			return api.NewError(api.ErrInvalidBudgetPolicy,
+				"per-user allocation requires user identity collection to be enabled")
 		}
 	}
 	if err := h.conflictingRate(ctx, tenantID, selfID, policy); err != nil {

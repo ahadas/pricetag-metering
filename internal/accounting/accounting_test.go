@@ -44,6 +44,9 @@ type fakeKVStore struct {
 func (f *fakeKVStore) SetKey(ctx context.Context, tenantID, key, value string) store.StoreError {
 	return nil
 }
+func (f *fakeKVStore) SetKeyNX(ctx context.Context, tenantID, key, value string) (bool, store.StoreError) {
+	return true, nil
+}
 func (f *fakeKVStore) DeleteKey(ctx context.Context, tenantID, key string) store.StoreError {
 	return nil
 }

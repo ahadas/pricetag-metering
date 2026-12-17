@@ -138,6 +138,23 @@ func (k *fakeKV) SetKey(ctx context.Context, tenantID, key, value string) store.
 	return nil
 }
 
+func (k *fakeKV) SetKeyNX(_ context.Context, _, key, value string) (bool, store.StoreError) {
+	if _, exists := k.set[key]; exists {
+		return false, nil
+	}
+	if _, exists := k.perKey[key]; exists {
+		return false, nil
+	}
+	k.perKey[key] = value
+	return true, nil
+}
+
+func (k *fakeKV) DeleteKey(_ context.Context, _, key string) store.StoreError {
+	delete(k.set, key)
+	delete(k.perKey, key)
+	return nil
+}
+
 func ingestEvent(t *testing.T, fs *fakeStore, kv *fakeKV, event *api.CloudEvent) int {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
@@ -388,6 +405,10 @@ func TestIngestUserAllocationDecrementsPerUserKey(t *testing.T) {
 			}}, []api.RateItem{{Resource: resource, Costs: map[string]int64{"input_tokens": 2}}}),
 		},
 		chargeInserted: []bool{true},
+		budget: &api.BudgetResource{
+			Metadata: api.Metadata{ID: "b1", TenantID: "acme-corp"},
+			Spec:     api.Budget{Limit: 100},
+		},
 	}
 	kv := newFakeKV(100)
 

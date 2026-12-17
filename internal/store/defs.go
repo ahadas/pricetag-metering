@@ -162,6 +162,7 @@ type Store interface {
 // must treat ErrNotFound distinctly from an internal failure.
 type KeyStore interface {
 	SetKey(ctx context.Context, tenantID, key string, value string) StoreError
+	SetKeyNX(ctx context.Context, tenantID, key string, value string) (bool, StoreError)
 	GetKey(ctx context.Context, tenantID, key string) (string, StoreError)
 	DeleteKey(ctx context.Context, tenantID, key string) StoreError
 	DecrKey(ctx context.Context, tenantID, key string, value int64) (int64, StoreError)

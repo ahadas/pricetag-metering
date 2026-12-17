@@ -121,6 +121,14 @@ func (k *budgetKV) SetKey(ctx context.Context, tenantID, key, value string) stor
 	return nil
 }
 
+func (k *budgetKV) SetKeyNX(_ context.Context, _, key, value string) (bool, store.StoreError) {
+	if _, exists := k.keys[key]; exists {
+		return false, nil
+	}
+	k.keys[key] = value
+	return true, nil
+}
+
 func (k *budgetKV) DeleteKey(ctx context.Context, tenantID, key string) store.StoreError {
 	delete(k.keys, key)
 	return nil

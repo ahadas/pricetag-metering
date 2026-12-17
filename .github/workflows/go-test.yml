@@ -41,6 +41,9 @@ jobs:
       - name: Go vet
         run: go vet ./...
 
+      - name: Render deployment manifests
+        run: kubectl kustomize deploy/base > /dev/null
+
       - name: Go unit tests
         run: make test
 

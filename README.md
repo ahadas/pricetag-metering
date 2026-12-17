@@ -139,6 +139,39 @@ make test-e2e   # e2e tests (requires the service, PostgreSQL, and Redis to be u
 > of the test binary's cache key — a plain `go test ./e2e-tests/` can replay a
 > stale cached result and print a pass without sending any requests.
 
+## Deployment
+
+`deploy/base/` holds the service's own workload manifests — ServiceAccount,
+Deployment, Service, ConfigMap — laid out the way `praxis-extproc` is, so a
+controller can vendor and render them:
+
+```
+deploy/base/
+  instance/    ServiceAccount, Deployment, Service
+  config/      ConfigMap
+```
+
+They carry no namespace and a placeholder image (`metering-service:dev`): the
+deploying controller vendors this tree at a pinned commit, supplies the
+namespace, substitutes the image, and reconciles the objects. This repository
+is the source of truth for the workload; the controller does not carry a
+second copy.
+
+Rendering locally:
+
+```bash
+kustomize build deploy/base
+```
+
+Nothing distribution-specific lives here. The ODH overlay — NetworkPolicy,
+ServiceMonitor, and the namespace/image substitutions — lives in the
+`opendatahub-io` fork, which composes this base.
+
+Credentials come from the `metering-db-config` and `metering-redis-config`
+Secrets, mounted alongside the ConfigMap into `/etc/metering` and merged by
+the loader; both are optional, so a deployment without them starts with the
+database and Redis URLs unset.
+
 ## Architecture
 
 ```

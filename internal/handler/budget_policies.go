@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -86,10 +87,19 @@ func (h *BudgetPoliciesHandler) Update(c *gin.Context) {
 	// derived, clearing the keys the update orphaned. A budget_ref change
 	// needs the same repair even when the subjects are unchanged — the flags
 	// written from the old budget's balance no longer describe this policy.
+	// An allocation change is a key-shape change: shared produces group-level
+	// keys, user produces user-scoped keys, so switching between them orphans
+	// the previous mode's keys even when subjects stay the same.
 	// A failure here leaves stale flags until the next renewal reconcile, so
 	// surface it.
 	dropped := droppedSubjects(previous.Spec.Subjects, policy.Subjects)
 	dropUser := previous.Spec.EffectiveAllocation() == api.AllocationUser
+	allocationChanged := previous.Spec.EffectiveAllocation() != policy.EffectiveAllocation()
+	if allocationChanged && !dropUser {
+		// shared→user: group-level keys from the previous subjects are
+		// orphaned — the policy now produces user-scoped keys instead.
+		dropped = append(dropped, previous.Spec.Subjects...)
+	}
 	if len(dropped) > 0 || previous.Spec.BudgetRef != policy.BudgetRef || dropUser {
 		if err := h.recomputeAfterPolicyChange(c.Request.Context(), tenantID,
 			[]string{previous.Spec.BudgetRef, policy.BudgetRef}, dropped, dropUser); err != nil {
@@ -208,19 +218,19 @@ func (h *BudgetPoliciesHandler) Delete(c *gin.Context) {
 		respondStoreError(c, err, api.ErrCannotDeleteBudgetPolicy, "budget policy not found", "failed to delete budget policy")
 		return
 	}
-	// Recompute flags before deleting the row: if cleanup fails the row
-	// is still there and the caller can retry the whole operation. Deleting
-	// first would lose the subjects list needed for flag cleanup.
-	if err := h.recomputeAfterPolicyChange(c.Request.Context(), tenantID,
-		[]string{policy.Spec.BudgetRef}, policy.Spec.Subjects,
-		policy.Spec.EffectiveAllocation() == api.AllocationUser); err != nil {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotDeleteBudgetPolicy,
-			"failed to recompute admission flags before delete: "+err.Error()))
-		return
-	}
 	if err := h.store.DeleteBudgetPolicy(c.Request.Context(), tenantID, id); err != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotDeleteBudgetPolicy, "failed to delete budget policy"))
 		return
+	}
+	// Clean up admission flags after the row is deleted so resolveFlagStates
+	// no longer sees the deleted policy and correctly identifies its keys as
+	// orphaned. The policy data was saved before deletion. A failure here
+	// leaves stale flags until the next reconcile; the row is already gone,
+	// so we log and return success rather than misleading the caller.
+	if err := h.recomputeAfterPolicyChange(c.Request.Context(), tenantID,
+		[]string{policy.Spec.BudgetRef}, policy.Spec.Subjects,
+		policy.Spec.EffectiveAllocation() == api.AllocationUser); err != nil {
+		log.Printf("policy %s deleted but admission flag cleanup failed: %v", id, err)
 	}
 	c.Status(http.StatusNoContent)
 }

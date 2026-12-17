@@ -412,6 +412,39 @@ func TestBudgetDelete(t *testing.T) {
 	}
 }
 
+// Budget deletion must clean up per-user balance keys alongside the shared one.
+func TestBudgetDelete_CleansUpUserBalanceKeys(t *testing.T) {
+	sharedKey := admission.BuildBalanceKey("acme-corp", "b1")
+	aliceKey := admission.BuildUserBalanceKey("acme-corp", "b1", "alice")
+	bobKey := admission.BuildUserBalanceKey("acme-corp", "b1", "bob")
+	kv := &budgetKV{keys: map[string]string{
+		sharedKey: "100",
+		aliceKey:  "40",
+		bobKey:    "60",
+	}}
+	bs := &budgetStore{
+		targets: []store.ChargeTarget{
+			{Identity: api.Identity{User: "alice"}, Resource: map[string]string{"model": "m1"}},
+			{Identity: api.Identity{User: "bob"}, Resource: map[string]string{"model": "m1"}},
+		},
+	}
+	router := budgetRouter(bs, kv)
+
+	req := httptest.NewRequest(http.MethodDelete, "/budgets/b1", nil)
+	req.Header.Set("X-Tenant", "acme-corp")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusNoContent)
+	}
+	for _, key := range []string{sharedKey, aliceKey, bobKey} {
+		if _, exists := kv.keys[key]; exists {
+			t.Errorf("key %s not deleted", key)
+		}
+	}
+}
+
 // A store failure that is not "no such row" must be a 500, not a 404: a lost
 // database is not a missing budget.
 func TestBudgetGet_StoreFailureIs500(t *testing.T) {

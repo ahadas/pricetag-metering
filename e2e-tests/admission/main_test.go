@@ -1,4 +1,4 @@
-package tier3
+package admission
 
 import (
 	"testing"

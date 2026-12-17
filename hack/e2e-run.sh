@@ -2,21 +2,21 @@
 # Run the e2e suite end to end: provision the compose stack, build and start
 # the service, run the requested tiers, and tear everything down.
 #
-# Usage: hack/e2e-run.sh [tier1|tier2|tier3|all]   (default: all)
+# Usage: hack/e2e-run.sh [admission|management|usage|negative|all]  (default: all)
 #
-# The tiers share one stack and clean it between packages, so they always run
+# The suites share one stack and clean it between packages, so they always run
 # one at a time (-p 1).
 #
 # KEEP_E2E_STACK=1 leaves Postgres, Redis, and the service running after the
 # run — useful when iterating on a failing test.
 set -euo pipefail
 
-tier="${1:-all}"
-case "$tier" in
-    all) pkgs=(./e2e-tests/tier1/ ./e2e-tests/tier2/ ./e2e-tests/tier3/) ;;
-    tier1 | tier2 | tier3) pkgs=("./e2e-tests/${tier}/") ;;
+suite="${1:-all}"
+case "$suite" in
+    all) pkgs=(./e2e-tests/admission/ ./e2e-tests/management/ ./e2e-tests/usage/ ./e2e-tests/negative/) ;;
+    admission | management | usage | negative) pkgs=("./e2e-tests/${suite}/") ;;
     *)
-        echo "unknown tier: $tier (expected tier1|tier2|tier3|all)" >&2
+        echo "unknown suite: $suite (expected admission|management|usage|negative|all)" >&2
         exit 2
         ;;
 esac
@@ -73,5 +73,5 @@ if ! curl -sf "${METERING_SERVICE_URL}/health" >/dev/null; then
     exit 1
 fi
 
-echo "running e2e: $tier"
+echo "running e2e: $suite"
 go test -p 1 -count=1 -v "${pkgs[@]}"

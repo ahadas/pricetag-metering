@@ -131,7 +131,7 @@ Alerting is handled by the operator's existing Prometheus/Alertmanager infrastru
 ```bash
 make run        # start the service against .local/config.yaml
 make test       # unit tests
-make e2e        # everything for e2e: stack, service, all tiers, teardown
+make e2e        # everything for e2e: stack, service, all suites, teardown
 ```
 
 ### Local e2e stack
@@ -153,7 +153,7 @@ mkdir -p .local
 cp deploy/local-config.yaml.example .local/config.yaml
 make e2e-up      # postgres and redis
 make run         # service: connects, migrates, serves on :8080
-make test-e2e    # in another shell; add TIER=tier1 to run one tier
+make test-e2e    # in another shell; add SUITE=admission to run one suite
 make e2e-down    # tear down and drop the data
 ```
 

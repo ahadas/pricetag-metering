@@ -1,4 +1,4 @@
-package tier1
+package admission
 
 import (
 	"github.com/opendatahub-io/ai-metering-service/e2e-tests/internal/harness"

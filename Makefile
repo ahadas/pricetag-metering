@@ -34,20 +34,21 @@ rust-release:
 # the test binary's cache key. Without it, `go test` replays a stale
 # cached result and never hits the server.
 #
-# Tiers: 1 = core enforcement (settle, balance, flags, crate read),
-# 2 = reporting, query and management surface, 3 = negative and
-# failure-recovery cases. Each package cleans the shared stack before and
-# after its run, so the tiers must run one at a time — hence -p 1.
+# Suites: admission (settle, balance, flags, crate read, renewal), management
+# (rates, budgets, policies, catalog), usage (queries, utilization, metrics)
+# and negative (rejected requests). Each package cleans the shared stack
+# before and after its run, so they must run one at a time — hence -p 1.
 #
-# TIER selects which tiers run: all (the default), or one of tier1/tier2/tier3.
-# `make e2e` provisions the stack and tears it down; `make test-e2e` assumes
-# the service is already up, for iterating on a failing test.
-TIER ?= all
-E2E_PKGS = $(if $(filter all,$(TIER)),./e2e-tests/tier1/ ./e2e-tests/tier2/ ./e2e-tests/tier3/,./e2e-tests/$(TIER)/)
+# SUITE selects what runs: all (the default), or one of admission,
+# management, usage, negative. `make e2e` provisions the stack and tears it
+# down; `make test-e2e` assumes the service is already up, for iterating on a
+# failing test.
+SUITE ?= all
+E2E_PKGS = $(if $(filter all,$(SUITE)),./e2e-tests/admission/ ./e2e-tests/management/ ./e2e-tests/usage/ ./e2e-tests/negative/,./e2e-tests/$(SUITE)/)
 
 # One command from nothing: stack up, service up, tests, teardown.
 e2e:
-	./hack/e2e-run.sh $(TIER)
+	./hack/e2e-run.sh $(SUITE)
 test-e2e:
 	go test -p 1 $(E2E_PKGS) -count=1 -v
 

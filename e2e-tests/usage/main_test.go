@@ -1,4 +1,4 @@
-package tier2
+package usage
 
 import (
 	"testing"

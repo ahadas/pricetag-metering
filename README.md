@@ -131,12 +131,39 @@ Alerting is handled by the operator's existing Prometheus/Alertmanager infrastru
 ```bash
 make run        # start the service against .local/config.yaml
 make test       # unit tests
-make test-e2e   # e2e tests (requires the service, PostgreSQL, and Redis to be up)
+make e2e        # everything for e2e: stack, service, all suites, teardown
 ```
+
+### Local e2e stack
+
+The e2e suite runs against the real service and live data stores. The
+compose stack provides them: an **empty** `metering` database, with no
+MaaS dependency, and a Redis instance. The schema is applied by the
+service's embedded migrations at startup, the same path production takes.
+
+`make e2e` does the whole cycle in one command — provisions the stack,
+builds and starts the service, runs all three tiers, and tears everything
+down. It takes about a minute and needs cargo for the admission-crate
+tests.
+
+To keep the stack up and iterate instead:
+
+```bash
+mkdir -p .local
+cp deploy/local-config.yaml.example .local/config.yaml
+make e2e-up      # postgres and redis
+make run         # service: connects, migrates, serves on :8080
+make test-e2e    # in another shell; add SUITE=admission to run one suite
+make e2e-down    # tear down and drop the data
+```
+
+`make e2e-down && make e2e-up` resets to a fresh install, exercising the
+fresh-database migration path; keeping the stack up between runs exercises
+upgrade convergence.
 
 > **Note:** always run the e2e suite with `-count=1` (as `make test-e2e` does).
 > The tests depend on a running service and live data stores, which are not part
-> of the test binary's cache key — a plain `go test ./e2e-tests/` can replay a
+> of the test binary's cache key — a plain `go test ./e2e-tests/tier1/` can replay a
 > stale cached result and print a pass without sending any requests.
 
 ## Deployment

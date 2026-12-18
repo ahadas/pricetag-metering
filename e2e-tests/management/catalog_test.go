@@ -1,22 +1,16 @@
-package e2e_test
+package management
 
 import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/opendatahub-io/ai-metering-service/e2e-tests/internal/harness"
+	"github.com/opendatahub-io/ai-metering-service/internal/api"
 	"io"
 	"net/http"
 	"testing"
-
-	"github.com/opendatahub-io/ai-metering-service/internal/api"
 )
 
-// The catalog import runs at service startup against the file the running
-// service was configured with (catalog.file). This test asserts the running
-// stack's catalog against the committed snapshot in
-// e2e-tests/resources/model_prices_and_context_window.json: run the service
-// with that file and cost_to_bu 1000000000 (1 BU = 1 nanodollar, costs
-// rounded up) — the documented .local convention.
 func TestCatalogImport(t *testing.T) {
 	// Entries with known USD prices in the committed snapshot, and their
 	// expected integer-BU conversion at nanodollar scale. The gemini entry
@@ -47,7 +41,7 @@ func TestCatalogImport(t *testing.T) {
 	for _, e := range expect {
 		// The model filter is a prefix match, so a family query can return
 		// siblings — find the exact model in the listing.
-		listing := listCatalogRates(t, "provider="+e.provider+"&model="+e.model)
+		listing := harness.ListCatalogRates(t, "provider="+e.provider+"&model="+e.model)
 		var entry *api.ResourceCatalogRate
 		for i := range listing.Items {
 			if listing.Items[i].Spec.Resource["model"] == e.model {
@@ -69,7 +63,7 @@ func TestCatalogImport(t *testing.T) {
 		}
 
 		// Single-entry lookup by id returns the same entry.
-		byID := getCatalogRate(t, entry.Metadata.ID)
+		byID := harness.GetCatalogRate(t, entry.Metadata.ID)
 		if byID.Spec.Resource["model"] != e.model {
 			t.Errorf("get by id: model = %q, want %q", byID.Spec.Resource["model"], e.model)
 		}
@@ -77,9 +71,9 @@ func TestCatalogImport(t *testing.T) {
 		// The full loop: a rate created against this catalog entry copies
 		// its resource and costs verbatim, keeping the ref as provenance.
 		rateBody := fmt.Sprintf(`{"name":"e2e-catalog-rate","items":[{"catalog_rate_ref":%q}]}`, entry.Metadata.ID)
-		req, _ := http.NewRequest(http.MethodPost, baseURL()+"/api/v1/rates", bytes.NewReader([]byte(rateBody)))
+		req, _ := http.NewRequest(http.MethodPost, harness.BaseURL()+"/api/v1/rates", bytes.NewReader([]byte(rateBody)))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Tenant", tenant)
+		req.Header.Set("X-Tenant", harness.Tenant)
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("create rate: %v", err)
@@ -105,52 +99,12 @@ func TestCatalogImport(t *testing.T) {
 
 		// Clean up the rate this test created — catalog rows are additive
 		// by design and stay.
-		del, _ := http.NewRequest(http.MethodDelete, baseURL()+"/api/v1/rates/"+created.Metadata.ID, nil)
-		del.Header.Set("X-Tenant", tenant)
+		del, _ := http.NewRequest(http.MethodDelete, harness.BaseURL()+"/api/v1/rates/"+created.Metadata.ID, nil)
+		del.Header.Set("X-Tenant", harness.Tenant)
 		if dresp, derr := http.DefaultClient.Do(del); derr != nil || dresp.StatusCode != http.StatusNoContent {
 			t.Errorf("cleanup rate: err=%v status=%v", derr, dresp)
 		} else {
 			dresp.Body.Close()
 		}
 	}
-}
-
-func listCatalogRates(t *testing.T, query string) api.Listing[api.ResourceCatalogRate] {
-	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, baseURL()+"/api/v1/catalog-rates?"+query, nil)
-	req.Header.Set("X-Tenant", tenant)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("list catalog rates: %v", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("list catalog rates (?%s): status %d: %s", query, resp.StatusCode, body)
-	}
-	var listing api.Listing[api.ResourceCatalogRate]
-	if err := json.Unmarshal(body, &listing); err != nil {
-		t.Fatalf("unmarshal catalog listing: %v", err)
-	}
-	return listing
-}
-
-func getCatalogRate(t *testing.T, id string) api.ResourceCatalogRate {
-	t.Helper()
-	req, _ := http.NewRequest(http.MethodGet, baseURL()+"/api/v1/catalog-rates/"+id, nil)
-	req.Header.Set("X-Tenant", tenant)
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("get catalog rate: %v", err)
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("get catalog rate: status %d: %s", resp.StatusCode, body)
-	}
-	var entry api.ResourceCatalogRate
-	if err := json.Unmarshal(body, &entry); err != nil {
-		t.Fatalf("unmarshal catalog rate: %v", err)
-	}
-	return entry
 }

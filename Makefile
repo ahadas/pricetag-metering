@@ -1,4 +1,4 @@
-.PHONY: fmt test test-rust test-e2e rust-build rust-release run
+.PHONY: fmt test test-rust e2e test-e2e rust-build rust-release run e2e-up e2e-down
 
 # Format Go and Rust sources in place. gofmt is a no-op on clean files, so
 # `make fmt` is safe to run repeatedly; rustfmt via cargo fmt likewise.
@@ -18,8 +18,8 @@ test-rust:
 
 # Rust admission crate: build the library and examples. --examples
 # includes the admission-check CLI harness the e2e suite invokes; the
-# Go e2e tests also build it themselves (skipping when cargo is
-# missing), so this target is a convenience, not a prerequisite.
+# Go e2e tests also build it themselves and fail, not skip, when cargo
+# is missing; this target is a convenience, not a prerequisite.
 rust-build:
 	cargo build --manifest-path metering-admission/Cargo.toml --examples
 
@@ -33,8 +33,24 @@ rust-release:
 # Metering Service, PostgreSQL, and Redis, none of which are part of
 # the test binary's cache key. Without it, `go test` replays a stale
 # cached result and never hits the server.
+#
+# Suites: admission (settle, balance, flags, crate read, renewal), management
+# (rates, budgets, policies, catalog), usage (queries, utilization, metrics)
+# and negative (rejected requests). Each package cleans the shared stack
+# before and after its run, so they must run one at a time — hence -p 1.
+#
+# SUITE selects what runs: all (the default), or one of admission,
+# management, usage, negative. `make e2e` provisions the stack and tears it
+# down; `make test-e2e` assumes the service is already up, for iterating on a
+# failing test.
+SUITE ?= all
+E2E_PKGS = $(if $(filter all,$(SUITE)),./e2e-tests/admission/ ./e2e-tests/management/ ./e2e-tests/usage/ ./e2e-tests/negative/,./e2e-tests/$(SUITE)/)
+
+# One command from nothing: stack up, service up, tests, teardown.
+e2e:
+	./hack/e2e-run.sh $(SUITE)
 test-e2e:
-	go test ./e2e-tests/ -count=1 -v
+	go test -p 1 $(E2E_PKGS) -count=1 -v
 
 # Render the workload manifests the way a deployer consumes them. CI runs the
 # same build, so a broken reference fails a PR instead of a rollout.
@@ -44,3 +60,11 @@ manifests:
 # Run the service locally against .local/config.yaml
 run:
 	go run ./cmd/metering-service --config-dir .local --debug
+
+# Local e2e stack (deploy/compose.yaml). See "Local e2e stack" in the README.
+e2e-up:
+	docker compose -f deploy/compose.yaml up -d --wait
+
+# Down drops the volumes, so the next e2e-up starts from an empty database.
+e2e-down:
+	docker compose -f deploy/compose.yaml down -v

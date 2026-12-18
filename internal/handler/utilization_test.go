@@ -15,12 +15,13 @@ import (
 
 type utilizationStore struct {
 	store.Store
-	budgets    map[string]*api.BudgetResource
-	listing    *api.Listing[api.BudgetResource]
-	policies   []store.PolicyWithRates
-	byBudget   []api.BudgetPolicyResource
-	charges    int64
-	userCharge int64
+	budgets     map[string]*api.BudgetResource
+	listing     *api.Listing[api.BudgetResource]
+	policies    []store.PolicyWithRates
+	byBudget    []api.BudgetPolicyResource
+	charges     int64
+	userCharge  int64
+	activeUsers int64
 }
 
 func (s *utilizationStore) ListBudgets(ctx context.Context, tenantID string, pg store.Pagination) (*api.Listing[api.BudgetResource], store.StoreError) {
@@ -49,6 +50,10 @@ func (s *utilizationStore) SumBudgetCharges(ctx context.Context, tenantID, budge
 
 func (s *utilizationStore) SumBudgetChargesForUser(ctx context.Context, tenantID, budgetID, user string, from, to time.Time) (int64, store.StoreError) {
 	return s.userCharge, nil
+}
+
+func (s *utilizationStore) CountBudgetChargeUsers(ctx context.Context, tenantID, budgetID string, from, to time.Time) (int64, store.StoreError) {
+	return s.activeUsers, nil
 }
 
 func testBudget() *api.BudgetResource {
@@ -160,6 +165,144 @@ func TestUtilizationMe_MissingIdentity(t *testing.T) {
 
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
+	}
+}
+
+func TestUtilizationMe_UserAllocation(t *testing.T) {
+	budget := testBudget()
+	us := &utilizationStore{
+		budgets: map[string]*api.BudgetResource{"b1": budget},
+		policies: []store.PolicyWithRates{{
+			Policy: api.BudgetPolicyResource{
+				Metadata: api.Metadata{ID: "p1"},
+				Spec: api.BudgetPolicy{
+					BudgetRef: "b1",
+					RateRef:   "r1",
+					Subjects:  []api.Subject{{Kind: api.SubjectKindGroup, Name: "team"}},
+					Options:   &api.PolicyOptions{Allocation: api.AllocationUser},
+				},
+			},
+		}},
+		byBudget: []api.BudgetPolicyResource{{
+			Spec: api.BudgetPolicy{
+				BudgetRef: "b1",
+				Options:   &api.PolicyOptions{Allocation: api.AllocationUser},
+			},
+		}},
+		userCharge: 200,
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	h := NewUtilizationHandler(us)
+	router.GET("/my/utilization", RequireTenant(), ForwardedIdentity("X-User", "X-Groups", "X-Org"), h.Me)
+
+	req := httptest.NewRequest(http.MethodGet, "/my/utilization", nil)
+	req.Header.Set("X-Tenant", "acme-corp")
+	req.Header.Set("X-User", "alice")
+	req.Header.Set("X-Groups", "team")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var resp MyUtilization
+	json.Unmarshal(rec.Body.Bytes(), &resp)
+	if len(resp.Items) != 1 {
+		t.Fatalf("items = %d, want 1", len(resp.Items))
+	}
+	u := resp.Items[0]
+	if u.Allocation != "user" {
+		t.Errorf("allocation = %q, want user", u.Allocation)
+	}
+	if u.Spent != 200 {
+		t.Errorf("spent = %d, want 200 (user's charges only)", u.Spent)
+	}
+	if u.MySpent != nil {
+		t.Errorf("my_spent should be nil for user allocation, got %v", *u.MySpent)
+	}
+}
+
+func TestUtilizationList_UserAllocation(t *testing.T) {
+	budget := testBudget()
+	us := &utilizationStore{
+		listing:     &api.Listing[api.BudgetResource]{Total: 1, Items: []api.BudgetResource{*budget}},
+		charges:     500,
+		activeUsers: 3,
+		byBudget: []api.BudgetPolicyResource{{
+			Spec: api.BudgetPolicy{
+				BudgetRef: "b1",
+				Options:   &api.PolicyOptions{Allocation: api.AllocationUser},
+			},
+		}},
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	h := NewUtilizationHandler(us)
+	router.GET("/utilization", RequireTenant(), h.List)
+
+	req := httptest.NewRequest(http.MethodGet, "/utilization", nil)
+	req.Header.Set("X-Tenant", "acme-corp")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var listing UtilizationListing
+	json.Unmarshal(rec.Body.Bytes(), &listing)
+	u := listing.Items[0]
+	if u.Allocation != "user" {
+		t.Errorf("allocation = %q, want user", u.Allocation)
+	}
+	if u.ActiveUsers == nil || *u.ActiveUsers != 3 {
+		t.Errorf("active_users = %v, want 3", u.ActiveUsers)
+	}
+	if u.CumulativeLimit == nil || *u.CumulativeLimit != 30000 {
+		t.Errorf("cumulative_limit = %v, want 30000 (10000 * 3)", u.CumulativeLimit)
+	}
+}
+
+func TestUtilizationList_UserFilter(t *testing.T) {
+	budget := testBudget()
+	us := &utilizationStore{
+		listing:    &api.Listing[api.BudgetResource]{Total: 1, Items: []api.BudgetResource{*budget}},
+		charges:    500,
+		userCharge: 150,
+		byBudget: []api.BudgetPolicyResource{{
+			Spec: api.BudgetPolicy{
+				BudgetRef: "b1",
+				Options:   &api.PolicyOptions{Allocation: api.AllocationUser},
+			},
+		}},
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	h := NewUtilizationHandler(us)
+	router.GET("/utilization", RequireTenant(), h.List)
+
+	req := httptest.NewRequest(http.MethodGet, "/utilization?user=alice", nil)
+	req.Header.Set("X-Tenant", "acme-corp")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
+	}
+	var listing UtilizationListing
+	json.Unmarshal(rec.Body.Bytes(), &listing)
+	u := listing.Items[0]
+	if u.Allocation != "user" {
+		t.Errorf("allocation = %q, want user", u.Allocation)
+	}
+	if u.Spent != 150 {
+		t.Errorf("spent = %d, want 150 (alice's charges)", u.Spent)
+	}
+	if u.ActiveUsers != nil {
+		t.Errorf("active_users should be nil when user filter is set, got %v", *u.ActiveUsers)
 	}
 }
 

@@ -1023,3 +1023,211 @@ func TestOverageRateApplication(t *testing.T) {
 		}
 	})
 }
+
+func TestMyUtilizationUserAllocation(t *testing.T) {
+	harness.Cleanup()
+
+	rate := map[string]any{
+		"name":  "e2e-user-alloc-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 2}}},
+	}
+	resp := harness.DoRequest(t, "POST", "/api/v1/rates", rate)
+	harness.RequireStatus(t, resp, http.StatusCreated)
+	var rateCreated map[string]any
+	json.Unmarshal(harness.ReadBody(t, resp), &rateCreated)
+	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = harness.DoRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-user-alloc", "limit": 1000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	harness.RequireStatus(t, resp, http.StatusCreated)
+	var budgetCreated map[string]any
+	json.Unmarshal(harness.ReadBody(t, resp), &budgetCreated)
+	budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = harness.DoRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": budgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "group", "name": "eng-team"}},
+		"options":    map[string]any{"allocation": "user"},
+	})
+	harness.RequireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	resp = harness.DoRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-shared-alloc", "limit": 5000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	harness.RequireStatus(t, resp, http.StatusCreated)
+	json.Unmarshal(harness.ReadBody(t, resp), &budgetCreated)
+	sharedBudgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = harness.DoRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": sharedBudgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "group", "name": "eng-team"}},
+	})
+	harness.RequireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	ingest := func(id, user string, tokens int64) {
+		event := map[string]any{
+			"specversion": "1.0",
+			"id":          id,
+			"source":      "praxis/praxis-pod-e2e-0",
+			"type":        "io.opendatahub.aigateway.usage.v1",
+			"time":        time.Now().UTC().Format(time.RFC3339),
+			"data": map[string]any{
+				"request_id": id,
+				"identity": map[string]any{
+					"user": user, "tenant": harness.Tenant,
+					"groups": []string{"eng-team"},
+				},
+				"resource": map[string]string{"model": "e2e-ua-model"},
+				"usage":    map[string]int64{"input_tokens": tokens},
+			},
+		}
+		resp := harness.DoRequest(t, "POST", "/api/v1/events", event)
+		harness.RequireStatus(t, resp, http.StatusNoContent)
+		resp.Body.Close()
+	}
+	ingest("evt-ua-1", "alice", 100)
+	ingest("evt-ua-2", "bob", 50)
+
+	utilizationOf := func(body []byte) map[string]map[string]any {
+		var result map[string]any
+		json.Unmarshal(body, &result)
+		out := make(map[string]map[string]any)
+		for _, item := range result["items"].([]any) {
+			u := item.(map[string]any)
+			out[u["budget_name"].(string)] = u
+		}
+		return out
+	}
+
+	resp = harness.DoRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "alice", "X-MaaS-Group": "eng-team"})
+	harness.RequireStatus(t, resp, http.StatusOK)
+	mine := utilizationOf(harness.ReadBody(t, resp))
+	if len(mine) != 2 {
+		t.Fatalf("alice: expected 2 budgets, got %d (%v)", len(mine), mine)
+	}
+
+	ua := mine["e2e-user-alloc"]
+	if ua == nil {
+		t.Fatalf("alice: missing user-alloc budget in %v", mine)
+	}
+	if got := ua["allocation"].(string); got != "user" {
+		t.Errorf("allocation = %q, want user", got)
+	}
+	if got := ua["spent"].(float64); got != 200 {
+		t.Errorf("alice user-alloc spent = %v, want 200 (her charges only)", got)
+	}
+	if got := ua["remaining"].(float64); got != 800 {
+		t.Errorf("alice user-alloc remaining = %v, want 800 (1000 - 200)", got)
+	}
+	if _, has := ua["my_spent"]; has {
+		t.Errorf("user-alloc budget should not have my_spent (spent IS the caller's): %v", ua)
+	}
+
+	sa := mine["e2e-shared-alloc"]
+	if sa == nil {
+		t.Fatalf("alice: missing shared-alloc budget in %v", mine)
+	}
+	if got, _ := sa["allocation"].(string); got != "" {
+		t.Errorf("shared budget allocation = %q, want empty", got)
+	}
+	if got := sa["spent"].(float64); got != 300 {
+		t.Errorf("shared-alloc spent = %v, want 300 (alice 200 + bob 100)", got)
+	}
+	if got := sa["my_spent"].(float64); got != 200 {
+		t.Errorf("shared-alloc my_spent = %v, want 200 (alice's share)", got)
+	}
+
+	resp = harness.DoRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "bob", "X-MaaS-Group": "eng-team"})
+	harness.RequireStatus(t, resp, http.StatusOK)
+	bobs := utilizationOf(harness.ReadBody(t, resp))
+
+	bua := bobs["e2e-user-alloc"]
+	if bua == nil {
+		t.Fatalf("bob: missing user-alloc budget in %v", bobs)
+	}
+	if got := bua["spent"].(float64); got != 100 {
+		t.Errorf("bob user-alloc spent = %v, want 100 (his charges only)", got)
+	}
+	if got := bua["remaining"].(float64); got != 900 {
+		t.Errorf("bob user-alloc remaining = %v, want 900 (1000 - 100)", got)
+	}
+
+	resp = harness.DoRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "carol", "X-MaaS-Group": "eng-team"})
+	harness.RequireStatus(t, resp, http.StatusOK)
+	carols := utilizationOf(harness.ReadBody(t, resp))
+
+	cua := carols["e2e-user-alloc"]
+	if cua == nil {
+		t.Fatalf("carol: missing user-alloc budget in %v", carols)
+	}
+	if got := cua["spent"].(float64); got != 0 {
+		t.Errorf("carol user-alloc spent = %v, want 0", got)
+	}
+	if got := cua["remaining"].(float64); got != 1000 {
+		t.Errorf("carol user-alloc remaining = %v, want 1000 (untouched)", got)
+	}
+
+	resp = harness.DoRequest(t, "GET", "/api/v1/utilization", nil)
+	harness.RequireStatus(t, resp, http.StatusOK)
+	admin := utilizationOf(harness.ReadBody(t, resp))
+	aua := admin["e2e-user-alloc"]
+	if aua == nil {
+		t.Fatalf("admin: missing user-alloc budget in %v", admin)
+	}
+	if got := aua["allocation"].(string); got != "user" {
+		t.Errorf("admin allocation = %q, want user", got)
+	}
+	if got := aua["spent"].(float64); got != 300 {
+		t.Errorf("admin user-alloc spent = %v, want 300 (aggregate: alice 200 + bob 100)", got)
+	}
+	if got := aua["active_users"].(float64); got != 2 {
+		t.Errorf("admin active_users = %v, want 2 (alice and bob)", got)
+	}
+	if got := aua["cumulative_limit"].(float64); got != 2000 {
+		t.Errorf("admin cumulative_limit = %v, want 2000 (1000 * 2 users)", got)
+	}
+	asa := admin["e2e-shared-alloc"]
+	if _, has := asa["active_users"]; has {
+		t.Errorf("shared budget should not have active_users: %v", asa)
+	}
+
+	resp = harness.DoRequest(t, "GET", "/api/v1/utilization?user=alice", nil)
+	harness.RequireStatus(t, resp, http.StatusOK)
+	filtered := utilizationOf(harness.ReadBody(t, resp))
+	fua := filtered["e2e-user-alloc"]
+	if fua == nil {
+		t.Fatalf("admin ?user=alice: missing user-alloc budget in %v", filtered)
+	}
+	if got := fua["spent"].(float64); got != 200 {
+		t.Errorf("admin ?user=alice spent = %v, want 200 (alice's charges)", got)
+	}
+	if got := fua["remaining"].(float64); got != 800 {
+		t.Errorf("admin ?user=alice remaining = %v, want 800", got)
+	}
+	if _, has := fua["active_users"]; has {
+		t.Errorf("active_users should be absent when user filter is set: %v", fua)
+	}
+
+	resp = harness.DoRequest(t, "GET", "/api/v1/budgets/"+budgetID+"/utilization?user=bob", nil)
+	harness.RequireStatus(t, resp, http.StatusOK)
+	var perBudget map[string]any
+	json.Unmarshal(harness.ReadBody(t, resp), &perBudget)
+	if got := perBudget["spent"].(float64); got != 100 {
+		t.Errorf("per-budget ?user=bob spent = %v, want 100", got)
+	}
+	if got := perBudget["remaining"].(float64); got != 900 {
+		t.Errorf("per-budget ?user=bob remaining = %v, want 900", got)
+	}
+}

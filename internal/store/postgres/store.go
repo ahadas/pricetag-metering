@@ -1506,6 +1506,20 @@ func (s *PGStore) SumBudgetChargesForUser(ctx context.Context, tenantID, budgetI
 	return sum, nil
 }
 
+// CountBudgetChargeUsers implements store.Store.
+func (s *PGStore) CountBudgetChargeUsers(ctx context.Context, tenantID, budgetID string, from, to time.Time) (int64, store.StoreError) {
+	var count int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(DISTINCT u.identity->>'user')
+		 FROM usage_charges c JOIN usage u ON u.id = c.usage_id
+		 WHERE u.tenant_id = $1 AND c.budget_ref = $2
+		   AND u."timestamp" >= $3 AND u."timestamp" < $4`,
+		tenantID, budgetID, from, to).Scan(&count); err != nil {
+		return 0, store.NewErrInternal("count budget charge users", err)
+	}
+	return count, nil
+}
+
 func scanRateResource(s scanner) (*api.RateResource, store.StoreError) {
 	var r api.RateResource
 	var itemsJSON []byte

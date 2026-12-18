@@ -47,7 +47,42 @@ func Utilization(ctx context.Context, s store.Store, tenantID string, budget api
 	if err != nil {
 		return api.BudgetUtilization{}, fmt.Errorf("sum current period charges: %w", err)
 	}
-	return ComputeUtilization(budget, policies, window, prevSpent, spent, now), nil
+	u := ComputeUtilization(budget, policies, window, prevSpent, spent, now)
+	u.Allocation = effectiveAllocation(policies)
+	return u, nil
+}
+
+// UserUtilization is the per-user variant of Utilization: it sums only
+// the given user's charges, so the resulting spent/remaining/burn reflect
+// the user's individual allocation counter, not the shared pool.
+func UserUtilization(ctx context.Context, s store.Store, tenantID, user string, budget api.BudgetResource, now time.Time) (api.BudgetUtilization, error) {
+	d, err := period.Parse(budget.Spec.PeriodDuration)
+	if err != nil {
+		return api.BudgetUtilization{}, fmt.Errorf("parse period duration %q: %w", budget.Spec.PeriodDuration, err)
+	}
+	window, err := period.WindowAt(budget.Spec.PeriodStart, d, now)
+	if err != nil {
+		return api.BudgetUtilization{}, err
+	}
+	policies, err := s.FindPoliciesForBudget(ctx, tenantID, budget.Metadata.ID)
+	if err != nil {
+		return api.BudgetUtilization{}, fmt.Errorf("find policies: %w", err)
+	}
+
+	prevSpent := int64(0)
+	if !window.PrevStart.Equal(window.CurrentStart) {
+		prevSpent, err = s.SumBudgetChargesForUser(ctx, tenantID, budget.Metadata.ID, user, window.PrevStart, window.CurrentStart)
+		if err != nil {
+			return api.BudgetUtilization{}, fmt.Errorf("sum previous period user charges: %w", err)
+		}
+	}
+	spent, err := s.SumBudgetChargesForUser(ctx, tenantID, budget.Metadata.ID, user, window.CurrentStart, now)
+	if err != nil {
+		return api.BudgetUtilization{}, fmt.Errorf("sum current period user charges: %w", err)
+	}
+	u := ComputeUtilization(budget, policies, window, prevSpent, spent, now)
+	u.Allocation = effectiveAllocation(policies)
+	return u, nil
 }
 
 // ComputeUtilization derives a budget's current-period utilization
@@ -93,4 +128,16 @@ func ComputeUtilization(budget api.BudgetResource, policies []api.BudgetPolicyRe
 		}
 	}
 	return u
+}
+
+// effectiveAllocation returns "user" if any policy for the budget uses
+// per-user allocation, empty string otherwise (shared is the default and
+// omitted from JSON).
+func effectiveAllocation(policies []api.BudgetPolicyResource) string {
+	for _, p := range policies {
+		if p.Spec.EffectiveAllocation() == api.AllocationUser {
+			return api.AllocationUser
+		}
+	}
+	return ""
 }

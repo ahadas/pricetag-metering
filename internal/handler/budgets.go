@@ -157,20 +157,33 @@ func (h *BudgetsHandler) Utilization(c *gin.Context) {
 		return
 	}
 
-	u, utilErr := balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, time.Now().UTC())
+	ctx := c.Request.Context()
+	now := time.Now().UTC()
+	userFilter := c.Query("user")
+
+	u, utilErr := balance.Utilization(ctx, h.store, tenantID, *budget, now)
 	if utilErr != nil {
 		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
 		return
 	}
-
-	// Refresh the cost-governance gauges with the values just computed:
-	// the utilization read already derives the opening balance and
-	// current-period spend, so a dashboard polling this endpoint keeps
-	// the Prometheus view as fresh as the API view. Metrics as a side
-	// effect of a read is deliberate — the alternative (maintaining
-	// spent at ingest) would need the opening-balance rules on the hot
-	// path.
-	refreshUtilizationGauges(tenantID, u)
+	if u.Allocation == api.AllocationUser {
+		if userFilter != "" {
+			u, utilErr = balance.UserUtilization(ctx, h.store, tenantID, userFilter, *budget, now)
+			if utilErr != nil {
+				c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
+				return
+			}
+		} else {
+			activeUsers, countErr := h.store.CountBudgetChargeUsers(ctx, tenantID, budget.Metadata.ID, u.Period.Start, now)
+			if countErr != nil {
+				c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to count active users"))
+				return
+			}
+			u.ActiveUsers = &activeUsers
+			cumLimit := budget.Spec.Limit * activeUsers
+			u.CumulativeLimit = &cumLimit
+		}
+	}
 
 	c.JSON(http.StatusOK, u)
 }

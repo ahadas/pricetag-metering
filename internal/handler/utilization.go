@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
 	"github.com/opendatahub-io/ai-metering-service/internal/balance"
-	"github.com/opendatahub-io/ai-metering-service/internal/metrics"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
 	"github.com/opendatahub-io/ai-metering-service/internal/utils"
 )
@@ -46,9 +45,12 @@ type MyUtilization struct {
 }
 
 // List is the admin view: every budget in the tenant, projected.
+// When ?user= is provided, user-allocation budgets show that user's
+// individual utilization instead of the aggregate.
 func (h *UtilizationHandler) List(c *gin.Context) {
 	tenantID := getTenantID(c)
 	pg := utils.ParsePagination(c)
+	userFilter := c.Query("user")
 
 	listing, err := h.store.ListBudgets(c.Request.Context(), tenantID, pg)
 	if err != nil {
@@ -56,15 +58,33 @@ func (h *UtilizationHandler) List(c *gin.Context) {
 		return
 	}
 
+	ctx := c.Request.Context()
 	now := time.Now().UTC()
 	items := make([]api.BudgetUtilization, 0, len(listing.Items))
 	for _, budget := range listing.Items {
-		u, err := balance.Utilization(c.Request.Context(), h.store, tenantID, budget, now)
+		u, err := balance.Utilization(ctx, h.store, tenantID, budget, now)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, err.Error()))
 			return
 		}
-		refreshUtilizationGauges(tenantID, u)
+		if u.Allocation == api.AllocationUser {
+			if userFilter != "" {
+				u, err = balance.UserUtilization(ctx, h.store, tenantID, userFilter, budget, now)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, err.Error()))
+					return
+				}
+			} else {
+				activeUsers, countErr := h.store.CountBudgetChargeUsers(ctx, tenantID, budget.Metadata.ID, u.Period.Start, now)
+				if countErr != nil {
+					c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to count active users"))
+					return
+				}
+				u.ActiveUsers = &activeUsers
+				cumLimit := budget.Spec.Limit * activeUsers
+				u.CumulativeLimit = &cumLimit
+			}
+		}
 		items = append(items, u)
 	}
 	c.JSON(http.StatusOK, UtilizationListing{
@@ -126,21 +146,30 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 			return
 		}
 
-		u, utilErr := balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, now)
+		var u api.BudgetUtilization
+		var utilErr error
+		if p.Policy.Spec.EffectiveAllocation() == api.AllocationUser {
+			u, utilErr = balance.UserUtilization(c.Request.Context(), h.store, tenantID, user, *budget, now)
+		} else {
+			u, utilErr = balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, now)
+			if utilErr == nil {
+				mySpent, myErr := h.store.SumBudgetChargesForUser(c.Request.Context(), tenantID, ref, user, u.Period.Start, now)
+				if myErr != nil {
+					c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum caller charges"))
+					return
+				}
+				u.MySpent = &mySpent
+			}
+		}
 		if utilErr != nil {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
 			return
 		}
-		// The caller's own charges in the same window Spent sums — on a
-		// shared budget the two numbers answer different questions ("is
-		// the pot running out" vs "am I the one draining it").
-		mySpent, err := h.store.SumBudgetChargesForUser(c.Request.Context(), tenantID, ref, user, u.Period.Start, now)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum caller charges"))
-			return
+		if p.Policy.Spec.EffectiveAllocation() == api.AllocationUser {
+			u.Allocation = api.AllocationUser
+		} else {
+			u.Allocation = ""
 		}
-		u.MySpent = &mySpent
-		refreshUtilizationGauges(tenantID, u)
 		items = append(items, u)
 	}
 
@@ -148,12 +177,4 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 	// makes the response deterministic for consumers.
 	sort.Slice(items, func(i, j int) bool { return items[i].BudgetName < items[j].BudgetName })
 	c.JSON(http.StatusOK, MyUtilization{Items: items})
-}
-
-// refreshUtilizationGauges publishes the cost-governance gauges from a
-// freshly computed utilization, keeping the Prometheus view as fresh as
-// whichever utilization surface was just read.
-func refreshUtilizationGauges(tenantID string, u api.BudgetUtilization) {
-	metrics.SetBudgetPeriod(tenantID, u.BudgetID, u.Limit, u.Opening, u.Spent)
-	metrics.SetBudgetBalance(tenantID, u.BudgetID, u.Remaining)
 }

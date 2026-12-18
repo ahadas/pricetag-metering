@@ -168,7 +168,7 @@ func TestLogRecordToCloudEvent_MissingRequired(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			record := LogRecord{Attributes: tt.attrs}
+			record := LogRecord{TimeUnixNano: "100", Attributes: tt.attrs}
 			_, err := LogRecordToCloudEvent(record, OTLPResource{})
 			if err == nil {
 				t.Fatal("expected error")
@@ -247,6 +247,9 @@ func TestOTLPAnyValue_AsInt64_NilValue(t *testing.T) {
 }
 
 func TestOTLPAnyValue_AsString(t *testing.T) {
+	boolTrue := true
+	boolFalse := false
+	dbl := 3.14
 	tests := []struct {
 		name string
 		val  OTLPAnyValue
@@ -254,6 +257,9 @@ func TestOTLPAnyValue_AsString(t *testing.T) {
 	}{
 		{"string value", OTLPAnyValue{StringValue: "hello"}, "hello"},
 		{"int value", intValue(42), "42"},
+		{"double value", OTLPAnyValue{DoubleValue: &dbl}, "3.14"},
+		{"bool true", OTLPAnyValue{BoolValue: &boolTrue}, "true"},
+		{"bool false", OTLPAnyValue{BoolValue: &boolFalse}, "false"},
 		{"empty", OTLPAnyValue{}, ""},
 	}
 	for _, tt := range tests {
@@ -329,5 +335,66 @@ func TestLogRecordToCloudEvent_SourceFormats(t *testing.T) {
 				t.Errorf("source = %q, want %q", event.Source, tt.want)
 			}
 		})
+	}
+}
+
+func TestLogRecordToCloudEvent_ObservedTimeFallback(t *testing.T) {
+	base := []OTLPKeyValue{
+		{Key: "request_id", Value: OTLPAnyValue{StringValue: "req-1"}},
+		{Key: "identity.user", Value: OTLPAnyValue{StringValue: "alice"}},
+		{Key: "identity.tenant", Value: OTLPAnyValue{StringValue: "acme-corp"}},
+	}
+
+	tests := []struct {
+		name             string
+		timeUnixNano     string
+		observedTimeNano string
+		wantNano         string
+	}{
+		{"primary timestamp", "100", "200", "100"},
+		{"fallback to observed", "", "200", "200"},
+		{"zero primary falls back", "0", "200", "200"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			record := LogRecord{
+				TimeUnixNano:         tt.timeUnixNano,
+				ObservedTimeUnixNano: tt.observedTimeNano,
+				Attributes:           base,
+			}
+			e1, err := LogRecordToCloudEvent(record, OTLPResource{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			record2 := LogRecord{
+				TimeUnixNano:         tt.wantNano,
+				ObservedTimeUnixNano: "",
+				Attributes:           base,
+			}
+			e2, err := LogRecordToCloudEvent(record2, OTLPResource{})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if e1.Time != e2.Time {
+				t.Errorf("time = %v, want %v", e1.Time, e2.Time)
+			}
+			if e1.ID != e2.ID {
+				t.Errorf("event ID = %q, want %q (same timestamp should produce same ID)", e1.ID, e2.ID)
+			}
+		})
+	}
+}
+
+func TestLogRecordToCloudEvent_MissingTimestamp(t *testing.T) {
+	record := LogRecord{
+		Attributes: []OTLPKeyValue{
+			{Key: "request_id", Value: OTLPAnyValue{StringValue: "req-1"}},
+			{Key: "identity.user", Value: OTLPAnyValue{StringValue: "alice"}},
+			{Key: "identity.tenant", Value: OTLPAnyValue{StringValue: "acme-corp"}},
+		},
+	}
+	_, err := LogRecordToCloudEvent(record, OTLPResource{})
+	if err == nil {
+		t.Fatal("expected error for missing timestamps")
 	}
 }

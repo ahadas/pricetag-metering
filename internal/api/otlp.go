@@ -28,10 +28,11 @@ type ScopeLogs struct {
 }
 
 type LogRecord struct {
-	TimeUnixNano string         `json:"timeUnixNano"`
-	SeverityText string         `json:"severityText"`
-	Body         OTLPAnyValue   `json:"body"`
-	Attributes   []OTLPKeyValue `json:"attributes"`
+	TimeUnixNano         string         `json:"timeUnixNano"`
+	ObservedTimeUnixNano string         `json:"observedTimeUnixNano"`
+	SeverityText         string         `json:"severityText"`
+	Body                 OTLPAnyValue   `json:"body"`
+	Attributes           []OTLPKeyValue `json:"attributes"`
 }
 
 type OTLPKeyValue struct {
@@ -62,6 +63,12 @@ func (v OTLPAnyValue) AsString() string {
 		if n, err := v.AsInt64(); err == nil {
 			return strconv.FormatInt(n, 10)
 		}
+	}
+	if v.DoubleValue != nil {
+		return strconv.FormatFloat(*v.DoubleValue, 'f', -1, 64)
+	}
+	if v.BoolValue != nil {
+		return strconv.FormatBool(*v.BoolValue)
 	}
 	return ""
 }
@@ -159,16 +166,20 @@ func LogRecordToCloudEvent(record LogRecord, resource OTLPResource) (*CloudEvent
 		return nil, fmt.Errorf("missing request_id attribute")
 	}
 
-	var eventTime time.Time
-	if record.TimeUnixNano != "" {
-		nanos, err := strconv.ParseInt(record.TimeUnixNano, 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("parse timeUnixNano: %w", err)
-		}
-		eventTime = time.Unix(0, nanos).UTC()
+	tsNano := record.TimeUnixNano
+	if tsNano == "" || tsNano == "0" {
+		tsNano = record.ObservedTimeUnixNano
 	}
+	if tsNano == "" || tsNano == "0" {
+		return nil, fmt.Errorf("missing timestamp: both timeUnixNano and observedTimeUnixNano are absent or zero")
+	}
+	nanos, err := strconv.ParseInt(tsNano, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("parse timestamp: %w", err)
+	}
+	eventTime := time.Unix(0, nanos).UTC()
 
-	eventID := deriveEventID(identity.Tenant, requestID, record.TimeUnixNano)
+	eventID := deriveEventID(identity.Tenant, requestID, tsNano)
 
 	serviceName := resourceAttr(resource.Attributes, "service.name")
 	instanceID := resourceAttr(resource.Attributes, "service.instance.id")

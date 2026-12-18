@@ -31,6 +31,9 @@ type fakeStore struct {
 	chargeInserted    []bool
 	insertChargeCalls int
 
+	// settleErr, when set, makes SettleUsage fail (simulates a transient store error).
+	settleErr store.StoreError
+
 	// Balance-rebuild inputs: the budget row and the ledger spend for the
 	// current period. getBudgetErr makes the row (and the policy) disappear.
 	budget         *api.BudgetResource
@@ -73,6 +76,9 @@ func (s *fakeStore) FindPoliciesWithRates(ctx context.Context, tenantID string, 
 // consumes one chargeInserted flag, in order; the settled refs — those the
 // marker accepted — are returned for the handler to decrement.
 func (s *fakeStore) SettleUsage(ctx context.Context, record *store.UsageRecord, charges []store.UsageCharge) ([]string, store.StoreError) {
+	if s.settleErr != nil {
+		return nil, s.settleErr
+	}
 	var settled []string
 	for _, charge := range charges {
 		inserted := s.chargeInserted[s.insertChargeCalls]

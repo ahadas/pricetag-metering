@@ -19,20 +19,19 @@ func (h *EventsHandler) IngestLogs(c *gin.Context) {
 		return
 	}
 
-	var failed int
-	var processed int
+	var processed, conversionErrors, transientErrors int
 	for _, rl := range req.ResourceLogs {
 		for _, sl := range rl.ScopeLogs {
 			for _, record := range sl.LogRecords {
 				event, err := api.LogRecordToCloudEvent(record, rl.Resource)
 				if err != nil {
 					log.Printf("otel log conversion: %v", err)
-					failed++
+					conversionErrors++
 					continue
 				}
 				if err := h.processEvent(c.Request.Context(), event); err != nil {
 					log.Printf("otel log processing for event %s: %v", event.ID, err)
-					failed++
+					transientErrors++
 					continue
 				}
 				processed++
@@ -40,8 +39,12 @@ func (h *EventsHandler) IngestLogs(c *gin.Context) {
 		}
 	}
 
-	if processed == 0 && failed > 0 {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrBadRequest, "all log records failed processing"))
+	if transientErrors > 0 {
+		c.JSON(http.StatusServiceUnavailable, api.NewError(api.ErrInternal, "transient processing failures, retry"))
+		return
+	}
+	if processed == 0 && conversionErrors > 0 {
+		c.JSON(http.StatusBadRequest, api.NewError(api.ErrBadRequest, "all log records failed conversion"))
 		return
 	}
 	c.Status(http.StatusOK)

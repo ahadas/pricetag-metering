@@ -178,8 +178,29 @@ func TestIngestLogs_AllRecordsFail(t *testing.T) {
 	}
 	payload := otlpPayload(badRecord)
 	code := ingestLogs(t, fs, kv, payload)
-	if code != http.StatusInternalServerError {
-		t.Errorf("status = %d, want %d (all records failed)", code, http.StatusInternalServerError)
+	if code != http.StatusBadRequest {
+		t.Errorf("status = %d, want %d (all records failed conversion)", code, http.StatusBadRequest)
+	}
+}
+
+func TestIngestLogs_TransientFailureReturns503(t *testing.T) {
+	resource := map[string]string{"model": "m1"}
+	fs := &fakeStore{
+		policies: []store.PolicyWithRates{
+			paired(api.BudgetPolicyResource{Spec: api.BudgetPolicy{
+				BudgetRef: "b1",
+				RateRef:   "r1",
+				Subjects:  []api.Subject{{Kind: api.SubjectKindUser, Name: "alice"}},
+			}}, []api.RateItem{{Resource: resource, Costs: map[string]int64{"input_tokens": 2}}}),
+		},
+		settleErr: store.NewErrInternal("settle", fmt.Errorf("connection refused")),
+	}
+	kv := newFakeKV(1000)
+
+	payload := otlpPayload(otlpRecord("req-1", "alice", "acme-corp", 10))
+	code := ingestLogs(t, fs, kv, payload)
+	if code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want %d (transient failure should be retryable)", code, http.StatusServiceUnavailable)
 	}
 }
 

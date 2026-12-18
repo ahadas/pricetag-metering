@@ -26,6 +26,7 @@ tags:
   - name: Budgets
   - name: Budget Policies
   - name: Usage
+  - name: Utilization
   - name: Events
 
 paths:
@@ -384,7 +385,22 @@ paths:
         remaining is opening minus spent, the same number admission
         enforces. Includes the previous period's overage accounting and a
         burn-rate projection to exhaustion.
+
+        For user-allocation budgets, the response includes `allocation`,
+        `active_users`, and `cumulative_limit`. When `?user=` is
+        provided, the view is scoped to that user's individual
+        utilization instead of the aggregate.
       operationId: getBudgetUtilization
+      parameters:
+        - name: user
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            Scope the utilization to a specific user. For user-allocation
+            budgets, shows that user's individual spent/remaining instead
+            of the aggregate. For shared budgets, has no effect.
       responses:
         "200":
           description: The utilization snapshot
@@ -885,9 +901,23 @@ paths:
         the same projection as `GET /budgets/{id}/utilization`, budget
         set resolved as "all of them" instead of by id. Paginated like
         the budget listing it projects.
+
+        For user-allocation budgets, the response includes `allocation`,
+        `active_users` (distinct users with charges this period), and
+        `cumulative_limit` (limit × active_users). When `?user=` is
+        provided, user-allocation budgets show that user's individual
+        utilization instead of the aggregate.
       operationId: listUtilization
       parameters:
         - $ref: "#/components/parameters/Tenant"
+        - name: user
+          in: query
+          required: false
+          schema:
+            type: string
+          description: |
+            Scope user-allocation budgets to a specific user's
+            utilization. Shared budgets are unaffected.
         - name: limit
           in: query
           required: false
@@ -930,10 +960,13 @@ paths:
       description: |
         The self-scoped utilization view: every budget whose policies
         match the caller's identity, each with its current-period
-        allocation vs consumption, plus `my_spent` — the caller's own
-        charges within the budget's current period, which on a shared
-        budget is the difference between "the pot is running out" and "I
-        am draining it". No admin role: the forwarded identity is the
+        allocation vs consumption. For shared-allocation budgets,
+        `my_spent` is the caller's own charges within the budget's
+        current period, which is the difference between "the pot is
+        running out" and "I am draining it". For user-allocation budgets,
+        `spent` already is the caller's own charges (the budget is a
+        per-user counter), so `my_spent` is absent and `allocation` is
+        set to `"user"`. No admin role: the forwarded identity is the
         only authorization basis. Empty items is a real answer — no
         budget governs the caller, so admission reads them as unlimited.
 
@@ -1043,6 +1076,84 @@ paths:
                 $ref: "#/components/schemas/Error"
         "500":
           $ref: "#/components/responses/Internal"
+
+  /api/v1/logs:
+    post:
+      tags: [Events]
+      summary: Ingest OTLP JSON log records
+      description: |
+        Accepts an OTLP/HTTP JSON `ExportLogsServiceRequest` payload and
+        processes each log record through the same accounting pipeline as
+        `/events`. Each log record is converted to a CloudEvent
+        internally: identity, resource, and usage fields are extracted
+        from dot-prefixed OTLP attributes (`identity.user`,
+        `resource.model`, `usage.input_tokens`, etc.); the event ID is
+        derived deterministically from
+        `sha256(tenant|request_id|timeUnixNano)` prefixed with `otel-`.
+
+        Each record is independent — a failure in one does not prevent
+        processing of the rest. If all records fail, the endpoint returns
+        500; partial success returns 200.
+
+        Unlike `/events`, this endpoint does not require `X-Tenant` —
+        the tenant is taken from each record's `identity.tenant`
+        attribute.
+      operationId: ingestLogs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExportLogsServiceRequest"
+            examples:
+              usage:
+                summary: Single inference log record
+                value:
+                  resourceLogs:
+                    - resource:
+                        attributes:
+                          - key: service.name
+                            value: { stringValue: praxis }
+                          - key: service.instance.id
+                            value: { stringValue: praxis-pod-abc-0 }
+                      scopeLogs:
+                        - logRecords:
+                            - timeUnixNano: "1732804325123000000"
+                              severityText: INFO
+                              body: { stringValue: inference_usage }
+                              attributes:
+                                - key: request_id
+                                  value: { stringValue: req-abc123 }
+                                - key: identity.user
+                                  value: { stringValue: alice }
+                                - key: identity.tenant
+                                  value: { stringValue: acme-corp }
+                                - key: identity.groups
+                                  value:
+                                    arrayValue:
+                                      values:
+                                        - { stringValue: engineering }
+                                - key: resource.model
+                                  value: { stringValue: claude-haiku-4-5 }
+                                - key: usage.input_tokens
+                                  value: { intValue: "312" }
+                                - key: usage.output_tokens
+                                  value: { intValue: "87" }
+      responses:
+        "200":
+          description: Processed (fully or partially)
+        "400":
+          description: Malformed JSON body
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "500":
+          description: All records failed processing
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
 components:
   parameters:
@@ -1418,15 +1529,10 @@ components:
         spent:
           type: integer
           format: int64
-          description: Current-period charges, from the ledger.
-        my_spent:
-          type: integer
-          format: int64
-          nullable: true
           description: |
-            The caller's own charges within the current period — present
-            only in the self-scoped view (/my/utilization), where spent
-            is everyone's spend on a shared budget. Absent elsewhere.
+            Current-period charges, from the ledger. For shared-allocation
+            budgets this is everyone's spend; for user-allocation budgets
+            in /my/utilization this is the caller's own spend.
         remaining:
           type: integer
           format: int64
@@ -1459,6 +1565,37 @@ components:
           type: number
           nullable: true
           description: Average BU/day since the period start; null before 24 hours elapsed.
+        allocation:
+          type: string
+          enum: [user]
+          description: |
+            Present when the budget's governing policy uses per-user
+            allocation. Absent (omitted) for shared allocation, which is
+            the default. When set to `user`, each user has an independent
+            balance counter equal to the budget limit.
+        active_users:
+          type: integer
+          format: int64
+          description: |
+            Distinct users with charges in the current period. Present
+            only for user-allocation budgets in the admin view (without
+            `?user=` filter). Absent for shared budgets.
+        cumulative_limit:
+          type: integer
+          format: int64
+          description: |
+            limit × active_users — the effective total capacity of a
+            user-allocation budget. Present only alongside `active_users`.
+        my_spent:
+          type: integer
+          format: int64
+          nullable: true
+          description: |
+            The caller's own charges within the current period — present
+            only in the self-scoped view (/my/utilization) for shared-
+            allocation budgets, where spent is everyone's spend and the
+            caller needs both. Absent for user-allocation budgets (spent
+            already is the caller's) and absent in admin views.
         projected_exhaustion:
           type: string
           format: date-time
@@ -1502,6 +1639,23 @@ components:
             If true, the previous period's overage is deducted from the
             next period's opening balance, so overspend reduces future
             capacity instead of being forgiven.
+        options:
+          $ref: "#/components/schemas/PolicyOptions"
+
+    PolicyOptions:
+      type: object
+      description: Optional policy configuration.
+      properties:
+        allocation:
+          type: string
+          enum: [shared, user]
+          default: shared
+          description: |
+            Balance allocation mode. `shared` (default): one balance
+            counter per budget, drained by all subjects. `user`: a
+            per-user balance counter, each initialized to the budget
+            limit — subjects share the policy but each user gets their
+            own quota.
 
     BudgetPolicyResource:
       type: object
@@ -1688,3 +1842,97 @@ components:
             `group_by=attr:<name>`. Never matched against rates, never
             admission-keyed, never charged: attributes do not influence
             enforcement in any way.
+
+    ExportLogsServiceRequest:
+      type: object
+      description: OTLP/HTTP JSON log export payload (top-level envelope).
+      properties:
+        resourceLogs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ResourceLogs"
+
+    ResourceLogs:
+      type: object
+      properties:
+        resource:
+          $ref: "#/components/schemas/OTLPResource"
+        scopeLogs:
+          type: array
+          items:
+            $ref: "#/components/schemas/ScopeLogs"
+
+    OTLPResource:
+      type: object
+      properties:
+        attributes:
+          type: array
+          items:
+            $ref: "#/components/schemas/OTLPKeyValue"
+          description: |
+            Resource attributes. The service reads `service.name` and
+            `service.instance.id` to build the CloudEvent source.
+
+    ScopeLogs:
+      type: object
+      properties:
+        logRecords:
+          type: array
+          items:
+            $ref: "#/components/schemas/LogRecord"
+
+    LogRecord:
+      type: object
+      description: |
+        One OTLP log record. The service extracts metering fields from
+        dot-prefixed attributes: `identity.*` (user, tenant, groups,
+        organization), `resource.*` (model, provider, ...), `usage.*`
+        (input_tokens, output_tokens, ...), and `request_id`. All other
+        attributes pass through as CloudEvent attributes.
+      properties:
+        timeUnixNano:
+          type: string
+          description: Nanosecond UTC timestamp (protobuf int64 as string).
+        severityText:
+          type: string
+        body:
+          $ref: "#/components/schemas/OTLPAnyValue"
+        attributes:
+          type: array
+          items:
+            $ref: "#/components/schemas/OTLPKeyValue"
+          description: |
+            Required attributes: `request_id`, `identity.user`,
+            `identity.tenant`. Optional: `identity.groups` (array),
+            `identity.organization`, `resource.*`, `usage.*`.
+
+    OTLPKeyValue:
+      type: object
+      properties:
+        key:
+          type: string
+        value:
+          $ref: "#/components/schemas/OTLPAnyValue"
+
+    OTLPAnyValue:
+      type: object
+      description: |
+        Protobuf AnyValue oneof — only one field is set. `intValue`
+        accepts both quoted strings (`"312"`) and bare numbers (`312`)
+        to handle protobuf JSON encoding variations.
+      properties:
+        stringValue:
+          type: string
+        intValue:
+          description: Int64 as a quoted string or bare number.
+        doubleValue:
+          type: number
+        boolValue:
+          type: boolean
+        arrayValue:
+          type: object
+          properties:
+            values:
+              type: array
+              items:
+                $ref: "#/components/schemas/OTLPAnyValue"

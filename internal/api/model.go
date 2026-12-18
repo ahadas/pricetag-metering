@@ -61,9 +61,16 @@ type BudgetUtilization struct {
 
 	// Allocation is the enforcement mode: "shared" (default) means one
 	// balance counter for the whole budget; "user" means a per-user counter.
-	// Set by /my/utilization when the governing policy specifies it; absent
-	// (empty) elsewhere, which consumers should treat as shared.
+	// Absent (empty) for shared allocation.
 	Allocation string `json:"allocation,omitempty"`
+	// ActiveUsers is the number of distinct users who have charges against
+	// this budget in the current period. Set only for user-allocation
+	// budgets in the admin view.
+	ActiveUsers *int64 `json:"active_users,omitempty"`
+	// CumulativeLimit is limit × active_users: the effective total capacity
+	// of a user-allocation budget. Set only for user-allocation budgets in
+	// the admin view.
+	CumulativeLimit *int64 `json:"cumulative_limit,omitempty"`
 	// MySpent is the caller's own charges within this budget's current
 	// period — set only by the self-scoped view (/my/utilization) for
 	// shared-allocation budgets, where Spent is everyone's spend and the

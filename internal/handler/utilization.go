@@ -46,9 +46,12 @@ type MyUtilization struct {
 }
 
 // List is the admin view: every budget in the tenant, projected.
+// When ?user= is provided, user-allocation budgets show that user's
+// individual utilization instead of the aggregate.
 func (h *UtilizationHandler) List(c *gin.Context) {
 	tenantID := getTenantID(c)
 	pg := utils.ParsePagination(c)
+	userFilter := c.Query("user")
 
 	listing, err := h.store.ListBudgets(c.Request.Context(), tenantID, pg)
 	if err != nil {
@@ -56,13 +59,32 @@ func (h *UtilizationHandler) List(c *gin.Context) {
 		return
 	}
 
+	ctx := c.Request.Context()
 	now := time.Now().UTC()
 	items := make([]api.BudgetUtilization, 0, len(listing.Items))
 	for _, budget := range listing.Items {
-		u, err := balance.Utilization(c.Request.Context(), h.store, tenantID, budget, now)
+		u, err := balance.Utilization(ctx, h.store, tenantID, budget, now)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, err.Error()))
 			return
+		}
+		if u.Allocation == api.AllocationUser {
+			if userFilter != "" {
+				u, err = balance.UserUtilization(ctx, h.store, tenantID, userFilter, budget, now)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, err.Error()))
+					return
+				}
+			} else {
+				activeUsers, countErr := h.store.CountBudgetChargeUsers(ctx, tenantID, budget.Metadata.ID, u.Period.Start, now)
+				if countErr != nil {
+					c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to count active users"))
+					return
+				}
+				u.ActiveUsers = &activeUsers
+				cumLimit := budget.Spec.Limit * activeUsers
+				u.CumulativeLimit = &cumLimit
+			}
 		}
 		refreshUtilizationGauges(tenantID, u)
 		items = append(items, u)
@@ -126,20 +148,20 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 			return
 		}
 
-		allocation := p.Policy.Spec.EffectiveAllocation()
 		var u api.BudgetUtilization
 		var utilErr error
-		if allocation == api.AllocationUser {
+		if p.Policy.Spec.EffectiveAllocation() == api.AllocationUser {
 			u, utilErr = balance.UserUtilization(c.Request.Context(), h.store, tenantID, user, *budget, now)
-			u.Allocation = api.AllocationUser
 		} else {
 			u, utilErr = balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, now)
-			mySpent, myErr := h.store.SumBudgetChargesForUser(c.Request.Context(), tenantID, ref, user, u.Period.Start, now)
-			if myErr != nil {
-				c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum caller charges"))
-				return
+			if utilErr == nil {
+				mySpent, myErr := h.store.SumBudgetChargesForUser(c.Request.Context(), tenantID, ref, user, u.Period.Start, now)
+				if myErr != nil {
+					c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum caller charges"))
+					return
+				}
+				u.MySpent = &mySpent
 			}
-			u.MySpent = &mySpent
 		}
 		if utilErr != nil {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))

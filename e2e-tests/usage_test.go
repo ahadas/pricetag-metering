@@ -1562,6 +1562,63 @@ func TestMyUtilizationUserAllocation(t *testing.T) {
 	if got := cua["remaining"].(float64); got != 1000 {
 		t.Errorf("carol user-alloc remaining = %v, want 1000 (untouched)", got)
 	}
+
+	// --- Admin view: user-allocation budget shows aggregate + active_users
+	// + cumulative_limit.
+	resp = doRequest(t, "GET", "/api/v1/utilization", nil)
+	requireStatus(t, resp, http.StatusOK)
+	admin := utilizationOf(readBody(t, resp))
+	aua := admin["e2e-user-alloc"]
+	if aua == nil {
+		t.Fatalf("admin: missing user-alloc budget in %v", admin)
+	}
+	if got := aua["allocation"].(string); got != "user" {
+		t.Errorf("admin allocation = %q, want user", got)
+	}
+	if got := aua["spent"].(float64); got != 300 {
+		t.Errorf("admin user-alloc spent = %v, want 300 (aggregate: alice 200 + bob 100)", got)
+	}
+	if got := aua["active_users"].(float64); got != 2 {
+		t.Errorf("admin active_users = %v, want 2 (alice and bob)", got)
+	}
+	if got := aua["cumulative_limit"].(float64); got != 2000 {
+		t.Errorf("admin cumulative_limit = %v, want 2000 (1000 * 2 users)", got)
+	}
+	// Shared budget should not have active_users or cumulative_limit.
+	asa := admin["e2e-shared-alloc"]
+	if _, has := asa["active_users"]; has {
+		t.Errorf("shared budget should not have active_users: %v", asa)
+	}
+
+	// --- Admin view with ?user=alice: user-allocation scoped to alice.
+	resp = doRequest(t, "GET", "/api/v1/utilization?user=alice", nil)
+	requireStatus(t, resp, http.StatusOK)
+	filtered := utilizationOf(readBody(t, resp))
+	fua := filtered["e2e-user-alloc"]
+	if fua == nil {
+		t.Fatalf("admin ?user=alice: missing user-alloc budget in %v", filtered)
+	}
+	if got := fua["spent"].(float64); got != 200 {
+		t.Errorf("admin ?user=alice spent = %v, want 200 (alice's charges)", got)
+	}
+	if got := fua["remaining"].(float64); got != 800 {
+		t.Errorf("admin ?user=alice remaining = %v, want 800", got)
+	}
+	if _, has := fua["active_users"]; has {
+		t.Errorf("active_users should be absent when user filter is set: %v", fua)
+	}
+
+	// --- Per-budget admin endpoint with ?user=bob.
+	resp = doRequest(t, "GET", "/api/v1/budgets/"+budgetID+"/utilization?user=bob", nil)
+	requireStatus(t, resp, http.StatusOK)
+	var perBudget map[string]any
+	json.Unmarshal(readBody(t, resp), &perBudget)
+	if got := perBudget["spent"].(float64); got != 100 {
+		t.Errorf("per-budget ?user=bob spent = %v, want 100", got)
+	}
+	if got := perBudget["remaining"].(float64); got != 900 {
+		t.Errorf("per-budget ?user=bob remaining = %v, want 900", got)
+	}
 }
 
 // The per-dimension cost breakdown: bu_cost's composition, frozen at

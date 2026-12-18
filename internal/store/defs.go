@@ -141,6 +141,9 @@ type Store interface {
 	// charges — the self-scoped view's "my spend within this budget",
 	// where SumBudgetCharges is everyone's.
 	SumBudgetChargesForUser(ctx context.Context, tenantID, budgetID, user string, from, to time.Time) (int64, StoreError)
+	// CountBudgetChargeUsers returns the number of distinct users with
+	// charges against a budget in the half-open window [from, to).
+	CountBudgetChargeUsers(ctx context.Context, tenantID, budgetID string, from, to time.Time) (int64, StoreError)
 
 	// SettleUsage persists the usage event and its per-budget charges in
 	// one round trip: the event row is upserted (a redelivery reuses the

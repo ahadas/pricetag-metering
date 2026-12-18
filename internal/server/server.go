@@ -77,6 +77,7 @@ func New(cfg *config.Config, s store.Store, kv store.KeyStore, sweeper *balance.
 	// management APIs require. See the tenant note in the ingest handler.
 	events := handler.NewEventsHandler(s, kv)
 	r.POST("/api/v1/events", events.Ingest)
+	r.POST("/api/v1/logs", events.IngestLogs)
 
 	return &Server{engine: r, cfg: cfg}
 }

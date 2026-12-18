@@ -1,0 +1,48 @@
+package handler
+
+import (
+	"log"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+	"github.com/opendatahub-io/ai-metering-service/internal/api"
+)
+
+// IngestLogs accepts an OTLP JSON log export payload, converts each log
+// record into a CloudEvent, and processes it through the same accounting
+// pipeline as /events. Each log record is independent — a failure in one
+// does not prevent processing of the rest.
+func (h *EventsHandler) IngestLogs(c *gin.Context) {
+	var req api.ExportLogsServiceRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, api.NewError(api.ErrBadRequest, err.Error()))
+		return
+	}
+
+	var failed int
+	var processed int
+	for _, rl := range req.ResourceLogs {
+		for _, sl := range rl.ScopeLogs {
+			for _, record := range sl.LogRecords {
+				event, err := api.LogRecordToCloudEvent(record, rl.Resource)
+				if err != nil {
+					log.Printf("otel log conversion: %v", err)
+					failed++
+					continue
+				}
+				if err := h.processEvent(c.Request.Context(), event); err != nil {
+					log.Printf("otel log processing for event %s: %v", event.ID, err)
+					failed++
+					continue
+				}
+				processed++
+			}
+		}
+	}
+
+	if processed == 0 && failed > 0 {
+		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrBadRequest, "all log records failed processing"))
+		return
+	}
+	c.Status(http.StatusOK)
+}

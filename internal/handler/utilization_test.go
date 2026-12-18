@@ -15,13 +15,13 @@ import (
 
 type utilizationStore struct {
 	store.Store
-	budgets      map[string]*api.BudgetResource
-	listing      *api.Listing[api.BudgetResource]
-	policies     []store.PolicyWithRates
-	byBudget     []api.BudgetPolicyResource
-	charges      int64
-	userCharge   int64
-	activeUsers  int64
+	budgets     map[string]*api.BudgetResource
+	listing     *api.Listing[api.BudgetResource]
+	policies    []store.PolicyWithRates
+	byBudget    []api.BudgetPolicyResource
+	charges     int64
+	userCharge  int64
+	activeUsers int64
 }
 
 func (s *utilizationStore) ListBudgets(ctx context.Context, tenantID string, pg store.Pagination) (*api.Listing[api.BudgetResource], store.StoreError) {

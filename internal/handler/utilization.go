@@ -165,6 +165,11 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
 			return
 		}
+		if p.Policy.Spec.EffectiveAllocation() == api.AllocationUser {
+			u.Allocation = api.AllocationUser
+		} else {
+			u.Allocation = ""
+		}
 		items = append(items, u)
 	}
 

@@ -22,9 +22,10 @@ jobs:
       - name: Build kustomize overlay
         run: |
           curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
-          ./kustomize build deploy/overlays/odh > "$RUNNER_TEMP/rendered.yaml"
+          mkdir -p "$RUNNER_TEMP/rendered"
+          ./kustomize build deploy/overlays/odh > "$RUNNER_TEMP/rendered/manifests.yaml"
 
       - name: Run kube-linter
-        uses: stackrox/kube-linter-action@5792edc6a03735ca2571beb4a1576c3a67ddc2bc # v1.0.5
+        uses: stackrox/kube-linter-action@5792edc6a03735d592b13c08201711327a935735 # v1.0.5
         with:
-          directory: ${{ runner.temp }}/rendered.yaml
+          directory: ${{ runner.temp }}/rendered

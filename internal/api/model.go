@@ -59,10 +59,16 @@ type BudgetUtilization struct {
 	// 24 hours have elapsed (an extrapolation from less would be noise).
 	BurnRate *float64 `json:"burn_rate"`
 
+	// Allocation is the enforcement mode: "shared" (default) means one
+	// balance counter for the whole budget; "user" means a per-user counter.
+	// Set by /my/utilization when the governing policy specifies it; absent
+	// (empty) elsewhere, which consumers should treat as shared.
+	Allocation string `json:"allocation,omitempty"`
 	// MySpent is the caller's own charges within this budget's current
-	// period — set only by the self-scoped view (/my/utilization), where
-	// Spent is everyone's spend on a shared budget and the caller needs
-	// both to tell "the team is burning it" from "I am". Absent elsewhere.
+	// period — set only by the self-scoped view (/my/utilization) for
+	// shared-allocation budgets, where Spent is everyone's spend and the
+	// caller needs both to tell "the team is burning it" from "I am".
+	// Absent for user-allocation budgets (Spent already is the caller's).
 	MySpent *int64 `json:"my_spent,omitempty"`
 	// ProjectedExhaustion is when the remaining balance hits zero at the
 	// current burn rate; null when already in overage or no rate yet. May

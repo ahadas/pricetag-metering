@@ -126,20 +126,25 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 			return
 		}
 
-		u, utilErr := balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, now)
+		allocation := p.Policy.Spec.EffectiveAllocation()
+		var u api.BudgetUtilization
+		var utilErr error
+		if allocation == api.AllocationUser {
+			u, utilErr = balance.UserUtilization(c.Request.Context(), h.store, tenantID, user, *budget, now)
+			u.Allocation = api.AllocationUser
+		} else {
+			u, utilErr = balance.Utilization(c.Request.Context(), h.store, tenantID, *budget, now)
+			mySpent, myErr := h.store.SumBudgetChargesForUser(c.Request.Context(), tenantID, ref, user, u.Period.Start, now)
+			if myErr != nil {
+				c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum caller charges"))
+				return
+			}
+			u.MySpent = &mySpent
+		}
 		if utilErr != nil {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
 			return
 		}
-		// The caller's own charges in the same window Spent sums — on a
-		// shared budget the two numbers answer different questions ("is
-		// the pot running out" vs "am I the one draining it").
-		mySpent, err := h.store.SumBudgetChargesForUser(c.Request.Context(), tenantID, ref, user, u.Period.Start, now)
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to sum caller charges"))
-			return
-		}
-		u.MySpent = &mySpent
 		refreshUtilizationGauges(tenantID, u)
 		items = append(items, u)
 	}

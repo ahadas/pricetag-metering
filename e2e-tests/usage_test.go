@@ -1396,6 +1396,174 @@ func TestUtilizationCollections(t *testing.T) {
 	resp.Body.Close()
 }
 
+// User-allocation utilization: when a policy has allocation: user, the
+// /my/utilization response scopes spent/remaining to the caller's own
+// charges and sets allocation: "user" with no my_spent (since spent IS
+// the caller's). Two users under the same group policy see independent
+// utilization — Alice's spend does not affect Bob's view.
+func TestMyUtilizationUserAllocation(t *testing.T) {
+	cleanup()
+
+	rate := map[string]any{
+		"name":  "e2e-user-alloc-rate",
+		"items": []map[string]any{{"resource": map[string]string{}, "costs": map[string]int64{"input_tokens": 2}}},
+	}
+	resp := doRequest(t, "POST", "/api/v1/rates", rate)
+	requireStatus(t, resp, http.StatusCreated)
+	var rateCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &rateCreated)
+	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+
+	// Budget with per-user allocation via the group policy.
+	resp = doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-user-alloc", "limit": 1000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	var budgetCreated map[string]any
+	json.Unmarshal(readBody(t, resp), &budgetCreated)
+	budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": budgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "group", "name": "eng-team"}},
+		"options":    map[string]any{"allocation": "user"},
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	// Also create a shared-allocation budget on the same group for comparison.
+	resp = doRequest(t, "POST", "/api/v1/budgets", map[string]any{
+		"name": "e2e-shared-alloc", "limit": 5000,
+		"period_start":    time.Now().UTC().AddDate(0, 0, -10).Format(time.RFC3339),
+		"period_duration": "P1M", "renewal_type": "drain",
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	json.Unmarshal(readBody(t, resp), &budgetCreated)
+	sharedBudgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+
+	resp = doRequest(t, "POST", "/api/v1/budget_policies", map[string]any{
+		"budget_ref": sharedBudgetID,
+		"rate_ref":   rateID,
+		"subjects":   []map[string]string{{"kind": "group", "name": "eng-team"}},
+	})
+	requireStatus(t, resp, http.StatusCreated)
+	resp.Body.Close()
+
+	// Ingest: Alice uses 100 tokens (200 BU), Bob uses 50 tokens (100 BU).
+	ingest := func(id, user string, tokens int64) {
+		event := map[string]any{
+			"specversion": "1.0",
+			"id":          id,
+			"source":      "praxis/praxis-pod-e2e-0",
+			"type":        "io.opendatahub.aigateway.usage.v1",
+			"time":        time.Now().UTC().Format(time.RFC3339),
+			"data": map[string]any{
+				"request_id": id,
+				"identity": map[string]any{
+					"user": user, "tenant": tenant,
+					"groups": []string{"eng-team"},
+				},
+				"resource": map[string]string{"model": "e2e-ua-model"},
+				"usage":    map[string]int64{"input_tokens": tokens},
+			},
+		}
+		resp := doRequest(t, "POST", "/api/v1/events", event)
+		requireStatus(t, resp, http.StatusNoContent)
+		resp.Body.Close()
+	}
+	ingest("evt-ua-1", "alice", 100)
+	ingest("evt-ua-2", "bob", 50)
+
+	utilizationOf := func(body []byte) map[string]map[string]any {
+		var result map[string]any
+		json.Unmarshal(body, &result)
+		out := make(map[string]map[string]any)
+		for _, item := range result["items"].([]any) {
+			u := item.(map[string]any)
+			out[u["budget_name"].(string)] = u
+		}
+		return out
+	}
+
+	// --- Alice's view: user-allocation budget shows only her spend.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "alice", "X-MaaS-Group": "eng-team"})
+	requireStatus(t, resp, http.StatusOK)
+	mine := utilizationOf(readBody(t, resp))
+	if len(mine) != 2 {
+		t.Fatalf("alice: expected 2 budgets, got %d (%v)", len(mine), mine)
+	}
+
+	ua := mine["e2e-user-alloc"]
+	if ua == nil {
+		t.Fatalf("alice: missing user-alloc budget in %v", mine)
+	}
+	if got := ua["allocation"].(string); got != "user" {
+		t.Errorf("allocation = %q, want user", got)
+	}
+	if got := ua["spent"].(float64); got != 200 {
+		t.Errorf("alice user-alloc spent = %v, want 200 (her charges only)", got)
+	}
+	if got := ua["remaining"].(float64); got != 800 {
+		t.Errorf("alice user-alloc remaining = %v, want 800 (1000 - 200)", got)
+	}
+	if _, has := ua["my_spent"]; has {
+		t.Errorf("user-alloc budget should not have my_spent (spent IS the caller's): %v", ua)
+	}
+
+	// The shared budget should still show aggregate + my_spent.
+	sa := mine["e2e-shared-alloc"]
+	if sa == nil {
+		t.Fatalf("alice: missing shared-alloc budget in %v", mine)
+	}
+	if got, _ := sa["allocation"].(string); got != "" {
+		t.Errorf("shared budget allocation = %q, want empty", got)
+	}
+	if got := sa["spent"].(float64); got != 300 {
+		t.Errorf("shared-alloc spent = %v, want 300 (alice 200 + bob 100)", got)
+	}
+	if got := sa["my_spent"].(float64); got != 200 {
+		t.Errorf("shared-alloc my_spent = %v, want 200 (alice's share)", got)
+	}
+
+	// --- Bob's view: same user-alloc budget, different spent.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "bob", "X-MaaS-Group": "eng-team"})
+	requireStatus(t, resp, http.StatusOK)
+	bobs := utilizationOf(readBody(t, resp))
+
+	bua := bobs["e2e-user-alloc"]
+	if bua == nil {
+		t.Fatalf("bob: missing user-alloc budget in %v", bobs)
+	}
+	if got := bua["spent"].(float64); got != 100 {
+		t.Errorf("bob user-alloc spent = %v, want 100 (his charges only)", got)
+	}
+	if got := bua["remaining"].(float64); got != 900 {
+		t.Errorf("bob user-alloc remaining = %v, want 900 (1000 - 100)", got)
+	}
+
+	// --- Carol (no events): sees user-alloc with 0 spent, full remaining.
+	resp = doRequestWithHeaders(t, "GET", "/api/v1/my/utilization", nil,
+		map[string]string{"X-MaaS-Username": "carol", "X-MaaS-Group": "eng-team"})
+	requireStatus(t, resp, http.StatusOK)
+	carols := utilizationOf(readBody(t, resp))
+
+	cua := carols["e2e-user-alloc"]
+	if cua == nil {
+		t.Fatalf("carol: missing user-alloc budget in %v", carols)
+	}
+	if got := cua["spent"].(float64); got != 0 {
+		t.Errorf("carol user-alloc spent = %v, want 0", got)
+	}
+	if got := cua["remaining"].(float64); got != 1000 {
+		t.Errorf("carol user-alloc remaining = %v, want 1000 (untouched)", got)
+	}
+}
+
 // The per-dimension cost breakdown: bu_cost's composition, frozen at
 // charge time and aggregated into the usage buckets — exact across rate
 // changes, unlike recomputing usage × current rate client-side.

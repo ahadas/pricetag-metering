@@ -36,7 +36,7 @@ Single Go module at the repo root plus one Rust crate. Run Go tooling from the r
 | `internal/` | HTTP handlers, accounting, balances, stores (Postgres, Redis), config, metrics |
 | `migrations/` | Numbered `golang-migrate` files, embedded and applied at startup |
 | `metering-admission/` | Rust library: Redis key layout, flag read/fold (linked by Praxis) |
-| `e2e-tests/` | Go E2E: `internal/harness` plus `tier1`/`tier2`/`tier3` |
+| `e2e-tests/` | Go E2E: `internal/harness` plus `admission`/`management`/`usage`/`negative` |
 | `deploy/` | This service's workload manifests: `base/` and `overlays/odh/` |
 | `docs/apidocs.yaml` | OpenAPI-style API description |
 | `docs/testing-requirements.md` | Cross-team test ownership (service vs AGO/AGC/MaaS/QE) |
@@ -81,7 +81,7 @@ metering-admission/
 
 1. **Ledger authoritative** — `usage` / `usage_charges` in Postgres are the source of truth; Redis balances and admission flags are **derived**, rebuilt by renewal and reconcile.
 2. **Single writer** — only this service writes admission-related Redis keys; Praxis and the crate are read-only.
-3. **Go ↔ Rust key contract** — key encoding, resource hash, escaping, and fold order must stay aligned across `internal/` and `metering-admission/`. Change both sides, with tests on both (`make test`, `make test-rust`, the tier1 crate tests).
+3. **Go ↔ Rust key contract** — key encoding, resource hash, escaping, and fold order must stay aligned across `internal/` and `metering-admission/`. Change both sides, with tests on both (`make test`, `make test-rust`, the crate tests in `admission`).
 4. **Ingest idempotency** — CloudEvent redelivery must not double-charge; `UNIQUE (usage_id, budget_ref)` is the per-charge marker.
 5. **Tenant isolation** — every Redis key and row is tenant-scoped. Management APIs take `X-Tenant`; ingest takes the tenant from the payload identity.
 
@@ -100,8 +100,8 @@ metering-admission/
 make fmt          # gofmt + cargo fmt
 make test         # Go unit tests (excludes e2e-tests)
 make test-rust    # metering-admission unit tests
-make e2e          # provision compose stack, run every tier, tear down
-make test-e2e     # every tier against an already-running stack (TIER=tier1 for one)
+make e2e          # provision compose stack, run every suite, tear down
+make test-e2e     # every suite against an already-running stack (SUITE=admission for one)
 make run          # local service (.local/config.yaml)
 ```
 
@@ -116,15 +116,20 @@ cargo test --manifest-path metering-admission/Cargo.toml -- test_name
 
 **Cargo is required for e2e.** The crate tests fail — they do not skip — when the toolchain is missing; they are the only proof the Go writer and Rust reader agree.
 
-## E2E tiers
+## E2E suites
 
-`e2e-tests/` is FVT (service + data stores), not product E2E. The directory is the tier:
+`e2e-tests/` is FVT (service + data stores), not product E2E. The directory is the suite, and its
+name says what it tests:
 
-- `tier1` — enforcement path: settle, balance, flags, crate read
-- `tier2` — reporting, query, management surface
-- `tier3` — negative and failure cases
+- `admission` — settle → balance → flag → crate read, plus renewal and reconcile rebuilding that state
+- `management` — rates, budgets, budget policies, catalog
+- `usage` — usage queries, utilization, metrics
+- `negative` — requests the service must refuse
 
-All three have their own `TestMain` cleaning the shared stack, so they must not run concurrently (`-p 1`, which the make target sets). Product E2E lives in `opendatahub-tests`.
+Recovery tests follow the state they own, not the folder that sounds like failure: a test asserting
+that state is rebuilt belongs with the suite that owns that state. All four have their own `TestMain`
+cleaning the shared stack, so they must not run concurrently (`-p 1`, which the make target sets).
+Product E2E lives in `opendatahub-tests`.
 
 ## Store layer conventions
 
@@ -161,7 +166,7 @@ there — mention it under **Related PRs**.
 ## Testing conventions
 
 - Table-driven Go tests beside the package under test.
-- New accounting, ingest, renewal, or admission behaviour needs unit coverage; cross-store behaviour belongs in the tier that can prove it — do not duplicate an assertion in two tiers, or here and in the product suite.
+- New accounting, ingest, renewal, or admission behaviour needs unit coverage; cross-store behaviour belongs in the suite that can prove it — do not duplicate an assertion in two suites, or here and in the product suite.
 - Never treat a skipped prerequisite (cargo, stack) as a passing gate.
 - Product/cluster E2E is owned in `opendatahub-tests`; see `docs/testing-requirements.md` for the split.
 

@@ -99,3 +99,14 @@ func JSONUnmarshal(t *testing.T, data []byte, v any) {
 		t.Fatalf("unmarshal: %v", err)
 	}
 }
+
+// DoRequestNoTenant issues a request with no X-Tenant header, for the tests
+// that assert it is required. Every other helper sets it.
+func DoRequestNoTenant(t *testing.T, method, path string, body any) *http.Response {
+	t.Helper()
+	resp, err := http.DefaultClient.Do(newRequest(t, method, path, body, ""))
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	return resp
+}

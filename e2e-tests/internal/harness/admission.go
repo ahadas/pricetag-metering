@@ -42,30 +42,11 @@ func NewAdmissionTestForSubjects(t *testing.T, model string, subjects []map[stri
 	t.Helper()
 	resource := map[string]string{"model": model, "provider": "test"}
 
-	resp := DoRequest(t, "POST", "/api/v1/rates", map[string]any{
-		"name": model + "-rate",
-		"items": []map[string]any{
-			{"resource": map[string]string{"model": model}, "costs": map[string]int64{"input_tokens": 3}},
-		},
-	})
-	RequireStatus(t, resp, http.StatusCreated)
-	var rateCreated map[string]any
-	JSONUnmarshal(t, ReadBody(t, resp), &rateCreated)
-	rateID := rateCreated["metadata"].(map[string]any)["id"].(string)
+	rateID := CreateRate(t, model+"-rate", model, 3)
 
 	at := &AdmissionTest{Client: RedisClient(t), resource: resource, RateID: rateID}
 	for i, b := range budgets {
-		resp = DoRequest(t, "POST", "/api/v1/budgets", map[string]any{
-			"name":            fmt.Sprintf("%s-budget-%d", model, i),
-			"limit":           b.Limit,
-			"period_start":    "2026-11-01T00:00:00Z",
-			"period_duration": "P1M",
-			"renewal_type":    "drain",
-		})
-		RequireStatus(t, resp, http.StatusCreated)
-		var budgetCreated map[string]any
-		JSONUnmarshal(t, ReadBody(t, resp), &budgetCreated)
-		budgetID := budgetCreated["metadata"].(map[string]any)["id"].(string)
+		budgetID := CreateBudget(t, fmt.Sprintf("%s-budget-%d", model, i), b.Limit)
 
 		policy := map[string]any{
 			"budget_ref": budgetID,
@@ -75,7 +56,7 @@ func NewAdmissionTestForSubjects(t *testing.T, model string, subjects []map[stri
 		if b.Overage != nil {
 			policy["overage"] = b.Overage
 		}
-		resp = DoRequest(t, "POST", "/api/v1/budget_policies", policy)
+		resp := DoRequest(t, "POST", "/api/v1/budget_policies", policy)
 		RequireStatus(t, resp, http.StatusCreated)
 
 		at.BudgetIDs = append(at.BudgetIDs, budgetID)

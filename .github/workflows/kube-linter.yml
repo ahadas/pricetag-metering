@@ -1,0 +1,30 @@
+name: kube-linter
+
+on:
+  pull_request:
+  push:
+    branches: [v2]
+
+permissions: {}
+
+jobs:
+  kube-linter:
+    name: kube-linter
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build kustomize overlay
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          ./kustomize build deploy/overlays/odh > "$RUNNER_TEMP/rendered.yaml"
+
+      - name: Run kube-linter
+        uses: stackrox/kube-linter-action@5792edc6a03735ca2571beb4a1576c3a67ddc2bc # v1.0.5
+        with:
+          directory: ${{ runner.temp }}/rendered.yaml

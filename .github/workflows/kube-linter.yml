@@ -19,11 +19,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build kustomize overlay
+      - name: Build kustomize overlays
         run: |
           curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
           mkdir -p "$RUNNER_TEMP/rendered"
-          ./kustomize build deploy/overlays/odh > "$RUNNER_TEMP/rendered/manifests.yaml"
+          ./kustomize build deploy/base > "$RUNNER_TEMP/rendered/base.yaml"
+          ./kustomize build deploy/overlays/odh > "$RUNNER_TEMP/rendered/odh.yaml"
 
       - name: Run kube-linter
         uses: stackrox/kube-linter-action@5792edc6a03735d592b13c08201711327a935735 # v1.0.5

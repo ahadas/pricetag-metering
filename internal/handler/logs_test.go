@@ -47,7 +47,7 @@ func otlpRecord(requestID, user, tenant string, inputTokens int64) api.LogRecord
 	}
 }
 
-func ingestLogs(t *testing.T, fs *fakeStore, kv *fakeKV, payload api.ExportLogsServiceRequest) int {
+func ingestLogs(t *testing.T, fs *fakeStore, kv *fakeKV, payload api.ExportLogsServiceRequest) (int, []byte) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
@@ -61,7 +61,7 @@ func ingestLogs(t *testing.T, fs *fakeStore, kv *fakeKV, payload api.ExportLogsS
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-	return rec.Code
+	return rec.Code, rec.Body.Bytes()
 }
 
 func TestIngestLogs_SingleRecord(t *testing.T) {
@@ -79,7 +79,7 @@ func TestIngestLogs_SingleRecord(t *testing.T) {
 	kv := newFakeKV(1000)
 
 	payload := otlpPayload(otlpRecord("req-1", "alice", "acme-corp", 10))
-	code := ingestLogs(t, fs, kv, payload)
+	code, _ := ingestLogs(t, fs, kv, payload)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", code, http.StatusOK)
 	}
@@ -111,7 +111,7 @@ func TestIngestLogs_MultipleRecords(t *testing.T) {
 		otlpRecord("req-1", "alice", "acme-corp", 10),
 		otlpRecord("req-2", "alice", "acme-corp", 5),
 	)
-	code := ingestLogs(t, fs, kv, payload)
+	code, _ := ingestLogs(t, fs, kv, payload)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", code, http.StatusOK)
 	}
@@ -158,12 +158,23 @@ func TestIngestLogs_BadRecordContinuesProcessing(t *testing.T) {
 	goodRecord := otlpRecord("req-1", "alice", "acme-corp", 10)
 
 	payload := otlpPayload(badRecord, goodRecord)
-	code := ingestLogs(t, fs, kv, payload)
+	code, body := ingestLogs(t, fs, kv, payload)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want %d (good record should still process)", code, http.StatusOK)
 	}
 	if kv.decrCalls != 1 {
 		t.Errorf("DecrKey calls = %d, want 1 (only the good record)", kv.decrCalls)
+	}
+	var resp map[string]any
+	if err := json.Unmarshal(body, &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	ps, ok := resp["partialSuccess"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected partialSuccess in response, got %v", resp)
+	}
+	if got := int(ps["rejectedLogRecords"].(float64)); got != 1 {
+		t.Errorf("rejectedLogRecords = %d, want 1", got)
 	}
 }
 
@@ -177,7 +188,7 @@ func TestIngestLogs_AllRecordsFail(t *testing.T) {
 		},
 	}
 	payload := otlpPayload(badRecord)
-	code := ingestLogs(t, fs, kv, payload)
+	code, _ := ingestLogs(t, fs, kv, payload)
 	if code != http.StatusBadRequest {
 		t.Errorf("status = %d, want %d (all records failed conversion)", code, http.StatusBadRequest)
 	}
@@ -198,7 +209,7 @@ func TestIngestLogs_TransientFailureReturns503(t *testing.T) {
 	kv := newFakeKV(1000)
 
 	payload := otlpPayload(otlpRecord("req-1", "alice", "acme-corp", 10))
-	code := ingestLogs(t, fs, kv, payload)
+	code, _ := ingestLogs(t, fs, kv, payload)
 	if code != http.StatusServiceUnavailable {
 		t.Errorf("status = %d, want %d (transient failure should be retryable)", code, http.StatusServiceUnavailable)
 	}
@@ -209,7 +220,7 @@ func TestIngestLogs_EmptyPayload(t *testing.T) {
 	kv := newFakeKV(0)
 
 	payload := api.ExportLogsServiceRequest{}
-	code := ingestLogs(t, fs, kv, payload)
+	code, _ := ingestLogs(t, fs, kv, payload)
 	if code != http.StatusOK {
 		t.Errorf("status = %d, want %d (empty is not an error)", code, http.StatusOK)
 	}
@@ -235,7 +246,7 @@ func TestIngestLogs_UserAllocation(t *testing.T) {
 	kv := newFakeKV(500)
 
 	payload := otlpPayload(otlpRecord("req-1", "alice", "acme-corp", 10))
-	code := ingestLogs(t, fs, kv, payload)
+	code, _ := ingestLogs(t, fs, kv, payload)
 	if code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", code, http.StatusOK)
 	}

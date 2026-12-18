@@ -28,10 +28,10 @@ type ScopeLogs struct {
 }
 
 type LogRecord struct {
-	TimeUnixNano string           `json:"timeUnixNano"`
-	SeverityText string           `json:"severityText"`
-	Body         OTLPAnyValue     `json:"body"`
-	Attributes   []OTLPKeyValue   `json:"attributes"`
+	TimeUnixNano string         `json:"timeUnixNano"`
+	SeverityText string         `json:"severityText"`
+	Body         OTLPAnyValue   `json:"body"`
+	Attributes   []OTLPKeyValue `json:"attributes"`
 }
 
 type OTLPKeyValue struct {

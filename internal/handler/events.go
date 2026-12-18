@@ -90,22 +90,21 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 		return
 	}
 
-	// Tenant: unlike the management APIs — client-called, scoped by the
-	// authenticated X-Tenant header — ingest is machine-to-machine: Praxis
-	// (the gateway) emits the event, possibly through an OTEL Collector
-	// that forwards no management headers. The tenant is therefore the
-	// payload's identity.tenant (validated non-empty above), and the
-	// events route is registered outside the tenant-scoped group. When
-	// real authentication lands (TokenReview, a Praxis service identity),
-	// revisit: the caller's identity, not the payload, should then bound
-	// which tenants an emitter may write.
+	if err := h.processEvent(c.Request.Context(), &event); err != nil {
+		log.Printf("ingest event %s: %v", event.ID, err)
+		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotPersistUsage, "failed to process event"))
+		return
+	}
+
+	c.Status(http.StatusNoContent)
+}
+
+// processEvent runs one event through the full accounting pipeline:
+// resolve charges, settle usage, decrement balances, observe cost, and
+// publish admission flags.
+func (h *EventsHandler) processEvent(ctx context.Context, event *api.CloudEvent) error {
 	tenantID := event.Data.Identity.Tenant
 
-	// Observability: outcome counter and duration for every event that
-	// passes validation, plus the event-time lag — the width of the
-	// accepted overshoot window. The result label flips on the outcome
-	// paths below; "error" is the default so a failure between checks
-	// still counts.
 	start := time.Now()
 	result := "error"
 	defer func() {
@@ -116,36 +115,28 @@ func (h *EventsHandler) Ingest(c *gin.Context) {
 		metrics.EventLag.WithLabelValues(tenantID).Observe(time.Since(event.Time).Seconds())
 	}
 
-	charges, err := accounting.ResolveCharges(c.Request.Context(), h.store, h.kvStore, tenantID, &event)
+	charges, err := accounting.ResolveCharges(ctx, h.store, h.kvStore, tenantID, event)
 	if err != nil {
-		log.Printf("resolve charges for event %s: %v", event.ID, err)
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotResolveCharges, "failed to resolve charges"))
-		return
+		return fmt.Errorf("resolve charges: %w", err)
 	}
 
-	s, err := h.settleUsage(c.Request.Context(), tenantID, &event, charges)
+	s, err := h.settleUsage(ctx, tenantID, event, charges)
 	if err != nil {
-		log.Printf("settle usage for event %s: %v", event.ID, err)
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotPersistUsage, "failed to persist usage"))
-		return
+		return fmt.Errorf("settle usage: %w", err)
 	}
 
-	if err := h.decrementBalances(c.Request.Context(), tenantID, &event, s); err != nil {
-		log.Printf("account for event %s: %v", event.ID, err)
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotUpdateBalance, "failed to update balance"))
-		return
+	if err := h.decrementBalances(ctx, tenantID, event, s); err != nil {
+		return fmt.Errorf("decrement balances: %w", err)
 	}
 
-	observeCost(tenantID, &event, s)
+	observeCost(tenantID, event, s)
 
-	if err := h.publishFlags(c.Request.Context(), tenantID, event.ID, s); err != nil {
-		log.Printf("account for event %s: %v", event.ID, err)
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotSetAdmission, "failed to set admission flag"))
-		return
+	if err := h.publishFlags(ctx, tenantID, event.ID, s); err != nil {
+		return fmt.Errorf("publish flags: %w", err)
 	}
 
 	result = s.outcome()
-	c.Status(http.StatusNoContent)
+	return nil
 }
 
 // settleUsage is pass 1 of the accounting pipeline: persist the event and

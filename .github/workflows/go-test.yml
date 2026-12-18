@@ -27,7 +27,7 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: 1.96.0
-          components: clippy, rust-analyzer
+          components: clippy, rustfmt, rust-analyzer
 
       - name: Check Go formatting
         run: |
@@ -49,3 +49,37 @@ jobs:
 
       - name: Rust unit tests
         run: make test-rust
+
+      - name: Rust formatting
+        run: cargo fmt --manifest-path metering-admission/Cargo.toml --check
+
+      - name: Rust lint
+        run: cargo clippy --manifest-path metering-admission/Cargo.toml --all-targets -- -D warnings
+
+  # The e2e suite runs the service against the same embedded migrations as
+  # production: compose provides an empty metering database and Redis, the
+  # service applies the schema at startup (RHAI-150840). The proxy side is
+  # simulated at the API boundary — X-Tenant/forwarded-identity headers and
+  # direct CloudEvent POSTs — so no MaaS/gateway dependency exists here.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.96.0
+
+      # Provisions the stack, starts the service, runs all three tiers (about
+      # a minute), and tears everything down. The script also prints the
+      # service log when the run fails. There is no nightly pipeline, so every
+      # tier runs here.
+      - name: E2E tests
+        run: make e2e

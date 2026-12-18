@@ -1,0 +1,36 @@
+# Local e2e stack: an empty `metering` database with its own role, and Redis.
+#
+# The schema is deliberately NOT created here. The service applies its
+# embedded migrations at startup (postgres.Migrate) — the same path
+# production takes — so the e2e database converges exactly like a fresh
+# install. See RHAI-150840.
+services:
+  postgres:
+    image: docker.io/library/postgres:16
+    # Disposable test-only superuser. POSTGRES_USER creates the image's
+    # initial superuser; production uses a separate least-privilege role.
+    environment:
+      POSTGRES_USER: metering
+      POSTGRES_PASSWORD: metering
+      POSTGRES_DB: metering
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      # -h forces a TCP probe. Without it pg_isready talks to the unix socket,
+      # which the image's entrypoint also serves from a temporary server while
+      # initdb runs — a healthcheck that can pass before the database is up.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U metering -d metering"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  redis:
+    image: docker.io/library/redis:7
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

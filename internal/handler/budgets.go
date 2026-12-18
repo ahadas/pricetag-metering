@@ -161,13 +161,19 @@ func (h *BudgetsHandler) Utilization(c *gin.Context) {
 	now := time.Now().UTC()
 	userFilter := c.Query("user")
 
-	var u api.BudgetUtilization
-	var utilErr error
-	if userFilter != "" {
-		u, utilErr = balance.UserUtilization(ctx, h.store, tenantID, userFilter, *budget, now)
-	} else {
-		u, utilErr = balance.Utilization(ctx, h.store, tenantID, *budget, now)
-		if utilErr == nil && u.Allocation == api.AllocationUser {
+	u, utilErr := balance.Utilization(ctx, h.store, tenantID, *budget, now)
+	if utilErr != nil {
+		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
+		return
+	}
+	if u.Allocation == api.AllocationUser {
+		if userFilter != "" {
+			u, utilErr = balance.UserUtilization(ctx, h.store, tenantID, userFilter, *budget, now)
+			if utilErr != nil {
+				c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
+				return
+			}
+		} else {
 			activeUsers, countErr := h.store.CountBudgetChargeUsers(ctx, tenantID, budget.Metadata.ID, u.Period.Start, now)
 			if countErr != nil {
 				c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, "failed to count active users"))
@@ -178,11 +184,6 @@ func (h *BudgetsHandler) Utilization(c *gin.Context) {
 			u.CumulativeLimit = &cumLimit
 		}
 	}
-	if utilErr != nil {
-		c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
-		return
-	}
 
-	refreshUtilizationGauges(tenantID, u)
 	c.JSON(http.StatusOK, u)
 }

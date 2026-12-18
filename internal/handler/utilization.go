@@ -9,7 +9,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/opendatahub-io/ai-metering-service/internal/api"
 	"github.com/opendatahub-io/ai-metering-service/internal/balance"
-	"github.com/opendatahub-io/ai-metering-service/internal/metrics"
 	"github.com/opendatahub-io/ai-metering-service/internal/store"
 	"github.com/opendatahub-io/ai-metering-service/internal/utils"
 )
@@ -86,7 +85,6 @@ func (h *UtilizationHandler) List(c *gin.Context) {
 				u.CumulativeLimit = &cumLimit
 			}
 		}
-		refreshUtilizationGauges(tenantID, u)
 		items = append(items, u)
 	}
 	c.JSON(http.StatusOK, UtilizationListing{
@@ -167,7 +165,6 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 			c.JSON(http.StatusInternalServerError, api.NewError(api.ErrCannotGetBudget, utilErr.Error()))
 			return
 		}
-		refreshUtilizationGauges(tenantID, u)
 		items = append(items, u)
 	}
 
@@ -175,12 +172,4 @@ func (h *UtilizationHandler) Me(c *gin.Context) {
 	// makes the response deterministic for consumers.
 	sort.Slice(items, func(i, j int) bool { return items[i].BudgetName < items[j].BudgetName })
 	c.JSON(http.StatusOK, MyUtilization{Items: items})
-}
-
-// refreshUtilizationGauges publishes the cost-governance gauges from a
-// freshly computed utilization, keeping the Prometheus view as fresh as
-// whichever utilization surface was just read.
-func refreshUtilizationGauges(tenantID string, u api.BudgetUtilization) {
-	metrics.SetBudgetPeriod(tenantID, u.BudgetID, u.Limit, u.Opening, u.Spent)
-	metrics.SetBudgetBalance(tenantID, u.BudgetID, u.Remaining)
 }

@@ -1,0 +1,31 @@
+name: kube-linter
+
+on:
+  pull_request:
+  push:
+    branches: [v2]
+
+permissions: {}
+
+jobs:
+  kube-linter:
+    name: kube-linter
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build kustomize base
+        run: |
+          curl -s "https://raw.githubusercontent.com/kubernetes-sigs/kustomize/master/hack/install_kustomize.sh" | bash
+          mkdir -p "$RUNNER_TEMP/rendered"
+          ./kustomize build deploy/base > "$RUNNER_TEMP/rendered/base.yaml"
+
+      - name: Run kube-linter
+        uses: stackrox/kube-linter-action@5792edc6a03735d592b13c08201711327a935735 # v1.0.5
+        with:
+          directory: ${{ runner.temp }}/rendered
